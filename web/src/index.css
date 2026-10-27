@@ -212,6 +212,55 @@
   }
 }
 
+/* Fullscreen player: fill the viewport and drop the card chrome. */
+.player-root:fullscreen,
+.player-root:-webkit-full-screen {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: #000;
+}
+
+.player-root:fullscreen > div,
+.player-root:-webkit-full-screen > div {
+  height: 100%;
+  max-height: none;
+}
+
+.player-root:fullscreen video,
+.player-root:-webkit-full-screen video {
+  max-height: none;
+}
+
+/* Double-tap skip indicator. Position is the touch point; the transform is
+   part of the keyframes so they do not fight the centering offset. */
+.player-skip-cue {
+  transform: translate(-50%, -50%);
+  animation: player-skip-cue 900ms ease-out forwards;
+}
+
+@keyframes player-skip-cue {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -45%) scale(0.82);
+  }
+  14% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  72% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -54%) scale(0.96);
+  }
+}
+
 /* Touch devices should not keep a desktop hover state after a tap. */
 @media (hover: none) {
   .hover-poster:hover img {
@@ -249,6 +298,26 @@
   .animate-ping,
   .animate-pulse {
     animation: none !important;
+  }
+
+  /* Keep the skip cue as an opacity-only cue so it still reads as feedback. */
+  .player-skip-cue {
+    animation: player-skip-cue-reduced 900ms ease-out forwards !important;
+  }
+}
+
+@keyframes player-skip-cue-reduced {
+  0% {
+    opacity: 0;
+  }
+  14% {
+    opacity: 1;
+  }
+  72% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
   }
 }
 

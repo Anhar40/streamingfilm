@@ -401,6 +401,7 @@ export default function PlayerPage() {
             src={currentStream.url}
             poster={poster}
             title={title}
+            episodeLabel={isSeries ? `Season ${season} • Episode ${episode}` : ''}
             startTime={startTime}
             startKey={`${subjectId}-${season}-${episode}`}
             qualities={qualities.map((quality) => ({ id: quality.id, label: quality.label }))}
@@ -416,6 +417,16 @@ export default function PlayerPage() {
             onEnded={() => setEnded(true)}
             onNextSource={currentSources.length > 1 ? goToNextSource : undefined}
             onRetry={streamsResource.retry}
+            episodeNavigation={
+              isSeries && (previousEpisode || nextEpisode)
+                ? {
+                    hasPrevious: Boolean(previousEpisode),
+                    hasNext: Boolean(nextEpisode),
+                    onPrevious: () => goToEpisode(previousEpisode),
+                    onNext: () => goToEpisode(nextEpisode),
+                  }
+                : undefined
+            }
           />
 
           {isShortSource && (

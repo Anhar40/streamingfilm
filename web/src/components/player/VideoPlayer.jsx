@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Hls from 'hls.js'
 import {
+  AlertTriangle,
+  Check,
   ExternalLink,
+  Gauge,
   Loader2,
   Maximize,
   Minimize,
@@ -9,24 +12,191 @@ import {
   PictureInPicture2,
   Play,
   RotateCcw,
+  RotateCw,
   Server,
   Settings,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Subtitles,
+  Volume1,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react'
 import { formatClock } from '../../utils/format'
 import { streamKind } from '../../utils/normalize'
 
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2]
+const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+const SKIP_SECONDS = 10
+const DOUBLE_TAP_WINDOW = 280
+const CONTROLS_HIDE_MS = 2800
+const VOLUME_STORAGE_KEY = 'moviebox.player.volume'
+const MUTED_STORAGE_KEY = 'moviebox.player.muted'
+
+const SETTINGS_TABS = [
+  { id: 'quality', label: 'Kualitas', Icon: SlidersHorizontal },
+  { id: 'speed', label: 'Kecepatan', Icon: Gauge },
+  { id: 'subtitle', label: 'Subtitle', Icon: Subtitles },
+]
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value))
+}
+
+function readStoredNumber(key, fallback) {
+  try {
+    const value = Number(window.localStorage.getItem(key))
+    return Number.isFinite(value) ? value : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function readStoredFlag(key, fallback) {
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (raw === null) return fallback
+    return raw === 'true'
+  } catch {
+    return fallback
+  }
+}
+
+function writeStored(key, value) {
+  try {
+    window.localStorage.setItem(key, String(value))
+  } catch {
+    // Storage can be unavailable (private mode); volume is optional.
+  }
+}
+
+function isTypingTarget(target) {
+  if (!target || typeof target.closest !== 'function') return false
+  return Boolean(target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'))
+}
+
+/**
+ * Duration/time mapping for both VOD and live streams. VOD uses [0, duration],
+ * live streams fall back to the seekable range the browser exposes.
+ */
+function getTimeline(video) {
+  if (!video) return { start: 0, end: 0, span: 0 }
+  const duration = Number(video.duration)
+  if (Number.isFinite(duration) && duration > 0) {
+    return { start: 0, end: duration, span: duration }
+  }
+  const seekable = video.seekable
+  if (seekable && seekable.length > 0) {
+    try {
+      const start = seekable.start(0)
+      const end = seekable.end(seekable.length - 1)
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        return { start, end, span: end - start }
+      }
+    } catch {
+      // Ignore unusual MediaTimeRange implementations.
+    }
+  }
+  return { start: 0, end: 0, span: 0 }
+}
+
+/** Legal seek window. For live streams this is the currently buffered DVR window. */
+function getSeekWindow(video) {
+  let min = 0
+  let max = null
+  const duration = Number(video?.duration)
+  if (Number.isFinite(duration) && duration > 0) max = duration
+  const seekable = video?.seekable
+  if (seekable && seekable.length > 0) {
+    try {
+      const start = seekable.start(0)
+      const end = seekable.end(seekable.length - 1)
+      if (Number.isFinite(start)) min = Math.max(0, start)
+      if (Number.isFinite(end)) max = max === null ? end : Math.min(max, end)
+    } catch {
+      // Ignore unusual MediaTimeRange implementations.
+    }
+  }
+  if (max !== null && max < min) max = min
+  return { min, max }
+}
+
+function applySeek(video, target) {
+  if (!video) return null
+  const value = Number(target)
+  if (!Number.isFinite(value)) return null
+  const { min, max } = getSeekWindow(video)
+  let next = value
+  if (next < min) next = min
+  if (max !== null && next > max) next = max
+  if (next < 0) next = 0
+  try {
+    video.currentTime = next
+  } catch {
+    return null
+  }
+  return next
+}
+
+function mediaErrorMessage(video) {
+  const code = video?.error?.code
+  if (code === 1) return 'Pemutaran dibatalkan. Coba lagi.'
+  if (code === 2) return 'Koneksi ke sumber video terputus. Periksa jaringan lalu coba lagi.'
+  if (code === 3) return 'Video tidak dapat didekode oleh browser ini. Coba server atau kualitas lain.'
+  if (code === 4)
+    return 'Format video tidak didukung, URL sumber sudah kedaluwarsa, atau server sumber sedang membatasi permintaan. Coba lagi beberapa saat atau pilih server lain.'
+  return 'Sumber video tidak dapat diputar. Coba lagi atau pilih server lain.'
+}
+
+function ControlButton({
+  label,
+  shortcut,
+  onClick,
+  disabled = false,
+  active,
+  align = 'center',
+  className = '',
+  children,
+}) {
+  const tooltipAlign =
+    align === 'start' ? 'left-0' : align === 'end' ? 'right-0' : 'left-1/2 -translate-x-1/2'
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={shortcut ? `${label} (${shortcut})` : label}
+      aria-pressed={active === undefined ? undefined : Boolean(active)}
+      className={`group/ctrl relative inline-flex h-10 w-10 flex-none items-center justify-center rounded-lg text-white transition-colors duration-150 hover:bg-white/10 focus-visible:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35 ${
+        active ? 'text-accent' : ''
+      } ${className}`}
+    >
+      {children}
+      <span
+        role="tooltip"
+        className={`pointer-events-none absolute bottom-full z-50 mb-2 hidden whitespace-nowrap rounded-md bg-black/90 px-2 py-1 text-[11px] font-medium text-white opacity-0 shadow-lg ring-1 ring-white/10 transition-opacity duration-150 group-hover/ctrl:opacity-100 group-focus-visible/ctrl:opacity-100 sm:block ${tooltipAlign}`}
+      >
+        {label}
+        {shortcut && (
+          <span className="ml-1.5 rounded bg-white/10 px-1 py-0.5 text-[10px] text-white/60">
+            {shortcut}
+          </span>
+        )}
+      </span>
+    </button>
+  )
+}
 
 export function VideoPlayer({
   src,
   poster,
   title,
+  episodeLabel = '',
   startTime = 0,
   startKey = '',
   qualities = [],
-  selectedQuality,
+  selectedQuality = '',
   onQualityChange,
   subtitles = [],
   selectedSubtitle = '',
@@ -38,82 +208,751 @@ export function VideoPlayer({
   onEnded,
   onNextSource,
   onRetry,
+  episodeNavigation,
 }) {
   const videoRef = useRef(null)
   const containerRef = useRef(null)
+  const surfaceRef = useRef(null)
+  const seekBarRef = useRef(null)
+  const progressFillRef = useRef(null)
+  const progressKnobRef = useRef(null)
+  const settingsRef = useRef(null)
+
   const hlsRef = useRef(null)
+  const hlsRecoveryRef = useRef(0)
+  const teardownRef = useRef(false)
+
   const startedRef = useRef(false)
   const lastTimeRef = useRef(0)
   const lastSecondRef = useRef(-1)
-  const wasPlayingRef = useRef(false)
-  const shouldAutoResumeRef = useRef(false)
-  const progressRef = useRef(onProgress)
-  progressRef.current = onProgress
+  const resumeAfterSwapRef = useRef(false)
+  const endedFiredRef = useRef(false)
 
-  const [playing, setPlaying] = useState(false)
-  const [muted, setMuted] = useState(false)
-  const [volume, setVolume] = useState(1)
+  const controlsTimerRef = useRef(0)
+  const cueTimerRef = useRef(0)
+  const noticeTimerRef = useRef(0)
+  const hoverControlsRef = useRef(false)
+  const focusWithinRef = useRef(false)
+  const hoverThrottleRef = useRef(0)
+  const suppressTapUntilRef = useRef(0)
+  const retryGuardRef = useRef(0)
+  const lastVolumeRef = useRef(1)
+  const isScrubbingRef = useRef(false)
+  const scrubRef = useRef(null)
+  const tapRef = useRef({ timer: 0, lastAt: 0, x: 0, y: 0 })
+  const gestureRef = useRef(null)
+  const skipSessionRef = useRef({ dir: 0, seconds: 0, at: 0 })
+  const progressRef = useRef(onProgress)
+  const retryRef = useRef(onRetry)
+  progressRef.current = onProgress
+  retryRef.current = onRetry
+
+  const [status, setStatus] = useState('loading')
+  const [showSpinner, setShowSpinner] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
-  const [buffering, setBuffering] = useState(true)
-  const [error, setError] = useState('')
-  const [isFullscreen, setIsFullscreen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [buffered, setBuffered] = useState([])
+  const [scrub, setScrub] = useState(null)
+  const [hover, setHover] = useState(null)
+  const [volume, setVolume] = useState(() => clamp(readStoredNumber(VOLUME_STORAGE_KEY, 1), 0, 1))
+  const [muted, setMuted] = useState(() => readStoredFlag(MUTED_STORAGE_KEY, false))
   const [speed, setSpeed] = useState(1)
-  const [reloadKey, setReloadKey] = useState(0)
+  const [isLive, setIsLive] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [fullscreenSupported, setFullscreenSupported] = useState(true)
+  const [isPip, setIsPip] = useState(false)
   const [pipSupported] = useState(
-    () => typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled),
+    () =>
+      typeof document !== 'undefined' &&
+      Boolean(document.pictureInPictureEnabled) &&
+      typeof HTMLVideoElement !== 'undefined' &&
+      Boolean(HTMLVideoElement.prototype.requestPictureInPicture),
+  )
+  const [controlsVisible, setControlsVisible] = useState(true)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsTab, setSettingsTab] = useState('quality')
+  const [skipCue, setSkipCue] = useState(null)
+  const [errorMessage, setErrorMessage] = useState('')
+  const [notice, setNotice] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+
+  const playing = status === 'playing'
+  const activeSubtitle = subtitles.find((subtitle) => subtitle.id === selectedSubtitle)
+  const displayTime = scrub ? scrub.time : currentTime
+  const showBigPlay = !scrub && (status === 'ready' || status === 'paused')
+
+  lastVolumeRef.current = volume > 0 ? volume : lastVolumeRef.current
+
+  /** Update the seek bar/knob DOM directly so playback never re-renders React per frame. */
+  const syncProgressDom = useCallback((time) => {
+    const video = videoRef.current
+    if (!video) return
+    const { start, span } = getTimeline(video)
+    const ratio = span > 0 ? clamp((time - start) / span, 0, 1) : 0
+    if (progressFillRef.current) progressFillRef.current.style.transform = `scaleX(${ratio})`
+    if (progressKnobRef.current) progressKnobRef.current.style.left = `${ratio * 100}%`
+    if (seekBarRef.current) seekBarRef.current.setAttribute('aria-valuenow', String(Math.floor(time)))
+  }, [])
+
+  const refreshBuffered = useCallback(() => {
+    const video = videoRef.current
+    if (!video) return
+    const { start, span } = getTimeline(video)
+    const segments = []
+    if (span > 0) {
+      try {
+        for (let index = 0; index < video.buffered.length; index += 1) {
+          const rangeStart = video.buffered.start(index)
+          const rangeEnd = video.buffered.end(index)
+          const left = clamp((rangeStart - start) / span, 0, 1) * 100
+          const width = clamp((rangeEnd - rangeStart) / span, 0, 1) * 100
+          if (width > 0) segments.push({ left, width })
+        }
+      } catch {
+        // Ignore a transient invalid buffered range.
+      }
+    }
+    setBuffered(segments)
+  }, [])
+
+  const syncDuration = useCallback(() => {
+    const video = videoRef.current
+    if (!video) return
+    const value = Number(video.duration)
+    const hasDuration = Number.isFinite(value) && value > 0
+    setDuration(hasDuration ? value : 0)
+    setIsLive(!hasDuration)
+    refreshBuffered()
+    syncProgressDom(video.currentTime || 0)
+  }, [refreshBuffered, syncProgressDom])
+
+  const seekBy = useCallback(
+    (delta) => {
+      const video = videoRef.current
+      if (!video) return null
+      const base = Number.isFinite(video.currentTime) ? video.currentTime : 0
+      const applied = applySeek(video, base + delta)
+      if (applied === null) return null
+      lastTimeRef.current = applied
+      lastSecondRef.current = Math.floor(applied)
+      setCurrentTime(applied)
+      syncProgressDom(applied)
+      return applied
+    },
+    [syncProgressDom],
   )
 
-  useEffect(() => {
-    startedRef.current = false
-    lastTimeRef.current = 0
-    lastSecondRef.current = -1
-  }, [startKey])
+  const seekToRatio = useCallback(
+    (ratio) => {
+      const video = videoRef.current
+      if (!video) return null
+      const { start, span } = getTimeline(video)
+      if (span <= 0) return null
+      const applied = applySeek(video, start + clamp(ratio, 0, 1) * span)
+      if (applied === null) return null
+      lastTimeRef.current = applied
+      lastSecondRef.current = Math.floor(applied)
+      setCurrentTime(applied)
+      syncProgressDom(applied)
+      return applied
+    },
+    [syncProgressDom],
+  )
 
+  const seekToPercent = useCallback(
+    (percent) => {
+      const video = videoRef.current
+      if (!video) return
+      const { start, span } = getTimeline(video)
+      if (span <= 0) return
+      const target = start + span * clamp(percent / 100, 0, 1)
+      const applied = applySeek(video, Math.min(target, start + span - 0.25))
+      if (applied === null) return
+      lastTimeRef.current = applied
+      lastSecondRef.current = Math.floor(applied)
+      setCurrentTime(applied)
+      syncProgressDom(applied)
+    },
+    [syncProgressDom],
+  )
+
+  const adjustVolume = useCallback((delta) => {
+    const video = videoRef.current
+    if (!video) return
+    const base = video.muted ? 0 : video.volume
+    video.muted = false
+    video.volume = clamp(base + delta, 0, 1)
+  }, [])
+
+  const togglePlay = useCallback(() => {
+    const video = videoRef.current
+    if (!video) return
+    if (video.paused || video.ended) {
+      if (video.ended) {
+        applySeek(video, 0)
+        setCurrentTime(0)
+      }
+      endedFiredRef.current = false
+      let promise
+      try {
+        promise = video.play()
+      } catch {
+        promise = null
+      }
+      if (promise && typeof promise.catch === 'function') {
+        promise.catch((error) => {
+          if (error?.name === 'AbortError') return
+          setStatus('paused')
+          setNotice('Pemutaran diblokir browser. Tekan putar sekali lagi.')
+        })
+      }
+    } else {
+      video.pause()
+    }
+  }, [])
+
+  const toggleMute = useCallback(() => {
+    const video = videoRef.current
+    if (!video) return
+    if (video.muted || video.volume === 0) {
+      video.muted = false
+      if (video.volume === 0) video.volume = lastVolumeRef.current || 1
+    } else {
+      lastVolumeRef.current = video.volume
+      video.muted = true
+    }
+  }, [])
+
+  const exitFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen()
+      else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen()
+    } catch {
+      // The browser controls fullscreen state; nothing else to do.
+    }
+  }, [])
+
+  const toggleFullscreen = useCallback(async () => {
+    const container = containerRef.current
+    const video = videoRef.current
+    if (!container) return
+    const element = document.fullscreenElement || document.webkitFullscreenElement
+    try {
+      if (element) {
+        await exitFullscreen()
+      } else if (typeof container.requestFullscreen === 'function') {
+        await container.requestFullscreen()
+      } else if (typeof container.webkitRequestFullscreen === 'function') {
+        container.webkitRequestFullscreen()
+      } else if (typeof video?.webkitEnterFullscreen === 'function') {
+        video.webkitEnterFullscreen()
+      } else {
+        setNotice('Fullscreen tidak didukung browser ini.')
+      }
+    } catch {
+      setNotice('Fullscreen diblokir browser. Coba lagi dengan menekan tombol fullscreen.')
+    }
+  }, [exitFullscreen])
+
+  const togglePip = useCallback(async () => {
+    const video = videoRef.current
+    if (!video || !document.pictureInPictureEnabled) return
+    try {
+      if (document.pictureInPictureElement) await document.exitPictureInPicture()
+      else await video.requestPictureInPicture()
+    } catch {
+      setNotice('Picture-in-Picture tidak dapat diaktifkan untuk sumber ini.')
+    }
+  }, [])
+
+  const showSkipCue = useCallback((direction, seconds, clientX, clientY) => {
+    const rect = containerRef.current?.getBoundingClientRect()
+    const x = rect ? clamp(clientX - rect.left, 56, Math.max(56, rect.width - 56)) : 56
+    const y = rect ? clamp(clientY - rect.top, 64, Math.max(64, rect.height - 64)) : 64
+    setSkipCue({
+      id: `${Date.now()}-${Math.round(x)}-${Math.round(y)}`,
+      direction,
+      seconds,
+      x,
+      y,
+    })
+    clearTimeout(cueTimerRef.current)
+    cueTimerRef.current = setTimeout(() => setSkipCue(null), 900)
+  }, [])
+
+  const handleSkipGesture = useCallback(
+    (direction, clientX, clientY) => {
+      const now = performance.now()
+      const session = skipSessionRef.current
+      const seconds =
+        session.dir === direction && now - session.at < 950
+          ? session.seconds + SKIP_SECONDS
+          : SKIP_SECONDS
+      skipSessionRef.current = { dir: direction, seconds, at: now }
+      const target = seekBy(direction * SKIP_SECONDS)
+      if (target === null) return
+      showSkipCue(direction, seconds, clientX, clientY)
+    },
+    [seekBy, showSkipCue],
+  )
+
+  const scheduleHide = useCallback(() => {
+    clearTimeout(controlsTimerRef.current)
+    const video = videoRef.current
+    if (!video) return
+    if (video.paused || video.ended) return
+    if (status !== 'playing' && status !== 'buffering') return
+    if (isScrubbingRef.current || settingsOpen || hoverControlsRef.current || focusWithinRef.current) return
+    if (errorMessage) return
+    controlsTimerRef.current = setTimeout(() => setControlsVisible(false), CONTROLS_HIDE_MS)
+  }, [errorMessage, settingsOpen, status])
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true)
+    scheduleHide()
+  }, [scheduleHide])
+
+  const getRatio = (event) => {
+    const bar = seekBarRef.current
+    if (!bar) return 0
+    const rect = bar.getBoundingClientRect()
+    if (!rect.width) return 0
+    return clamp((event.clientX - rect.left) / rect.width, 0, 1)
+  }
+
+  const handleSeekPointerDown = (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    const video = videoRef.current
+    if (!video) return
+    const { span } = getTimeline(video)
+    if (span <= 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const ratio = getRatio(event)
+    const wasPlaying = !video.paused && !video.ended
+    isScrubbingRef.current = true
+    scrubRef.current = {
+      pointerId: event.pointerId,
+      wasPlaying,
+      startX: event.clientX,
+      moved: false,
+    }
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // Pointer capture is a progressive enhancement.
+    }
+    const target = seekToRatio(ratio)
+    setScrub({ ratio, time: target === null ? 0 : target })
+    setHover(null)
+    setControlsVisible(true)
+    clearTimeout(controlsTimerRef.current)
+  }
+
+  const handleSeekPointerMove = (event) => {
+    const activeScrub = scrubRef.current
+    const ratio = getRatio(event)
+    if (activeScrub && activeScrub.pointerId === event.pointerId) {
+      if (!activeScrub.moved && Math.abs(event.clientX - activeScrub.startX) > 3) {
+        activeScrub.moved = true
+        if (activeScrub.wasPlaying && videoRef.current && !videoRef.current.paused) {
+          videoRef.current.pause()
+        }
+      }
+      const target = seekToRatio(ratio)
+      setScrub({ ratio, time: target === null ? 0 : target })
+      return
+    }
+    if (event.pointerType !== 'mouse') return
+    const now = performance.now()
+    if (now - hoverThrottleRef.current < 40) return
+    hoverThrottleRef.current = now
+    const timeline = getTimeline(videoRef.current)
+    if (timeline.span <= 0) return
+    setHover({ ratio, time: timeline.start + ratio * timeline.span })
+  }
+
+  const finishScrub = (event) => {
+    const activeScrub = scrubRef.current
+    if (!activeScrub) return
+    if (event && event.pointerId !== undefined && activeScrub.pointerId !== event.pointerId) return
+    scrubRef.current = null
+    isScrubbingRef.current = false
+    setScrub(null)
+    const video = videoRef.current
+    if (video && activeScrub.wasPlaying) {
+      let promise
+      try {
+        promise = video.play()
+      } catch {
+        promise = null
+      }
+      if (promise?.catch) promise.catch(() => {})
+    }
+    scheduleHide()
+  }
+
+  const handleSeekKeyDown = (event) => {
+    const video = videoRef.current
+    if (!video) return
+    const { span } = getTimeline(video)
+    if (span <= 0) return
+    if (event.key === 'Home') {
+      event.preventDefault()
+      event.stopPropagation()
+      seekToRatio(0)
+      revealControls()
+      return
+    }
+    if (event.key === 'End') {
+      event.preventDefault()
+      event.stopPropagation()
+      seekToRatio(1)
+      revealControls()
+      return
+    }
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    event.stopPropagation()
+    seekBy(event.key === 'ArrowLeft' ? -5 : 5)
+    revealControls()
+  }
+
+  const resetSurfaceGesture = () => {
+    gestureRef.current = null
+  }
+
+  const handleSurfacePointerDown = (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    gestureRef.current = {
+      type: event.pointerType || 'mouse',
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+      at: performance.now(),
+    }
+  }
+
+  const handleSurfacePointerMove = (event) => {
+    const gesture = gestureRef.current
+    if (!gesture || gesture.moved) return
+    if (
+      Math.abs(event.clientX - gesture.x) > 14 ||
+      Math.abs(event.clientY - gesture.y) > 14
+    ) {
+      gesture.moved = true
+    }
+  }
+
+  const handleSurfacePointerUp = (event) => {
+    const gesture = gestureRef.current
+    gestureRef.current = null
+    if (!gesture || gesture.moved) return
+    if (performance.now() < suppressTapUntilRef.current) return
+    const now = performance.now()
+    const tap = tapRef.current
+    const isDouble =
+      tap.lastAt > 0 &&
+      now - tap.lastAt <= DOUBLE_TAP_WINDOW &&
+      Math.abs(event.clientX - tap.x) <= 60 &&
+      Math.abs(event.clientY - tap.y) <= 60
+    if (isDouble) {
+      clearTimeout(tap.timer)
+      tap.timer = 0
+      tap.lastAt = 0
+      tap.x = 0
+      tap.y = 0
+      // Ignore extra taps in the same burst (triple/quad taps) so a repeated
+      // double-tap can never over-skip or toggle playback by accident.
+      suppressTapUntilRef.current = now + 360
+      const rect = surfaceRef.current?.getBoundingClientRect()
+      const ratio = rect && rect.width ? (event.clientX - rect.left) / rect.width : 0.5
+      if (ratio < 0.35) handleSkipGesture(-1, event.clientX, event.clientY)
+      else if (ratio > 0.65) handleSkipGesture(1, event.clientX, event.clientY)
+      else revealControls()
+      return
+    }
+    tap.lastAt = now
+    tap.x = event.clientX
+    tap.y = event.clientY
+    clearTimeout(tap.timer)
+    tap.timer = setTimeout(() => {
+      tap.timer = 0
+      tap.lastAt = 0
+      if (gesture.type === 'mouse') {
+        togglePlay()
+      } else {
+        const video = videoRef.current
+        if (!video || video.paused) setControlsVisible(true)
+        else setControlsVisible((visible) => !visible)
+      }
+    }, DOUBLE_TAP_WINDOW)
+  }
+
+  const openSettings = (tab) => {
+    setSettingsTab(tab)
+    setSettingsOpen(true)
+    setControlsVisible(true)
+    clearTimeout(controlsTimerRef.current)
+  }
+
+  const closeSettings = () => {
+    setSettingsOpen(false)
+    scheduleHide()
+  }
+
+  const handleRetry = () => {
+    const now = Date.now()
+    if (now - retryGuardRef.current < 1200) return
+    retryGuardRef.current = now
+    setErrorMessage('')
+    setStatus('loading')
+    setShowSpinner(true)
+    setReloadKey((value) => value + 1)
+    retryRef.current?.()
+  }
+
+  const handleNextSource = () => {
+    if (!onNextSource) return
+    const now = Date.now()
+    if (now - retryGuardRef.current < 1200) return
+    retryGuardRef.current = now
+    onNextSource()
+  }
+
+  const handleControlsEnter = () => {
+    hoverControlsRef.current = true
+    setControlsVisible(true)
+    clearTimeout(controlsTimerRef.current)
+  }
+
+  const handleControlsLeave = () => {
+    hoverControlsRef.current = false
+    scheduleHide()
+  }
+
+  const handleControlsFocus = () => {
+    focusWithinRef.current = true
+    setControlsVisible(true)
+    clearTimeout(controlsTimerRef.current)
+  }
+
+  const handleControlsBlur = (event) => {
+    if (event.currentTarget.contains(event.relatedTarget)) return
+    focusWithinRef.current = false
+    scheduleHide()
+  }
+
+  const positionOnMetadata = (video) => {
+    const durationValue = Number(video.duration)
+    if (!startedRef.current) {
+      startedRef.current = true
+      if (startTime > 0) {
+        const limit = Number.isFinite(durationValue) && durationValue > 0 ? durationValue - 5 : null
+        if (limit === null || startTime < limit) {
+          const applied = applySeek(video, startTime)
+          if (applied !== null) {
+            lastTimeRef.current = applied
+            lastSecondRef.current = Math.floor(applied)
+            setCurrentTime(applied)
+          }
+        }
+      }
+    } else if (lastTimeRef.current > 0) {
+      const applied = applySeek(video, lastTimeRef.current)
+      if (applied !== null) {
+        lastTimeRef.current = applied
+        lastSecondRef.current = Math.floor(applied)
+        setCurrentTime(applied)
+      }
+    }
+    if (resumeAfterSwapRef.current) {
+      resumeAfterSwapRef.current = false
+      let promise
+      try {
+        promise = video.play()
+      } catch {
+        promise = null
+      }
+      if (promise?.catch) promise.catch(() => {})
+    }
+  }
+
+  const handleLoadedMetadata = () => {
+    const video = videoRef.current
+    if (!video) return
+    syncDuration()
+    positionOnMetadata(video)
+    setStatus((current) => {
+      if (current === 'error') return current
+      return video.paused ? 'ready' : current
+    })
+  }
+
+  const handleTimeUpdate = () => {
+    const video = videoRef.current
+    if (!video) return
+    const time = video.currentTime || 0
+    lastTimeRef.current = time
+    const second = Math.floor(time)
+    if (second !== lastSecondRef.current) {
+      lastSecondRef.current = second
+      setCurrentTime(time)
+      syncProgressDom(time)
+    }
+    progressRef.current?.(time, Number.isFinite(video.duration) ? video.duration : 0)
+  }
+
+  const handleVideoError = () => {
+    if (!src || teardownRef.current) return
+    const video = videoRef.current
+    if (!video) return
+    setShowSpinner(false)
+    setErrorMessage(mediaErrorMessage(video))
+    setStatus('error')
+    setControlsVisible(true)
+    setSettingsOpen(false)
+  }
+
+  const handleEnded = () => {
+    setStatus('ended')
+    setControlsVisible(true)
+    if (!endedFiredRef.current) {
+      endedFiredRef.current = true
+      onEnded?.()
+    }
+  }
+
+  const activeActionsRef = useRef({})
+  activeActionsRef.current = {
+    togglePlay,
+    toggleMute,
+    toggleFullscreen,
+    exitFullscreen,
+    seekBy,
+    seekToPercent,
+    adjustVolume,
+    revealControls,
+  }
+  const uiStateRef = useRef({})
+  uiStateRef.current = { settingsOpen, isFullscreen }
+
+  /* ------------------------------------------------------------------ */
+  /* Media source lifecycle (one HLS instance per source, never per render) */
+  /* ------------------------------------------------------------------ */
   useEffect(() => {
     const video = videoRef.current
     if (!video || !src) return undefined
 
-    setError('')
-    setBuffering(true)
+    teardownRef.current = false
+    hlsRecoveryRef.current = 0
+    endedFiredRef.current = false
+    setErrorMessage('')
+    setStatus('loading')
+    setShowSpinner(false)
+    setBuffered([])
+    setCurrentTime(0)
+    setIsLive(false)
+    lastSecondRef.current = -1
+    syncProgressDom(0)
 
     const kind = streamKind(src)
-    let hls
+    let hls = null
+
+    const fail = (message) => {
+      setShowSpinner(false)
+      setErrorMessage(message)
+      setStatus('error')
+      setControlsVisible(true)
+      setSettingsOpen(false)
+    }
 
     if (kind === 'hls') {
       if (video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = src
       } else if (Hls.isSupported()) {
-        hls = new Hls({ enableWorker: true })
+        hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          backBufferLength: 60,
+          maxBufferLength: 30,
+          capLevelToPlayerSize: true,
+        })
         hlsRef.current = hls
         hls.loadSource(src)
         hls.attachMedia(video)
         hls.on(Hls.Events.ERROR, (_event, data) => {
           if (!data.fatal) return
-          setBuffering(false)
-          setError(
+          const canRecover = hlsRecoveryRef.current < 2
+          if (canRecover && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            hlsRecoveryRef.current += 1
+            hls.startLoad()
+            return
+          }
+          if (canRecover && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hlsRecoveryRef.current += 1
+            hls.recoverMediaError()
+            return
+          }
+          fail(
             data.type === Hls.ErrorTypes.NETWORK_ERROR
               ? 'Stream tidak dapat dimuat melalui proxy. Coba lagi atau pilih server lain.'
               : 'Stream gagal diputar oleh browser.',
           )
+          hls.destroy()
+          if (hlsRef.current === hls) hlsRef.current = null
         })
       } else {
-        setError('Browser ini tidak mendukung pemutaran HLS.')
-        setBuffering(false)
+        fail('Browser ini tidak mendukung pemutaran HLS.')
       }
     } else {
       video.src = src
     }
 
     return () => {
-      shouldAutoResumeRef.current = wasPlayingRef.current || !video.paused
+      teardownRef.current = true
+      const time = Number(video.currentTime)
+      if (Number.isFinite(time)) lastTimeRef.current = time
+      resumeAfterSwapRef.current = !video.paused
       if (hls) hls.destroy()
-      hlsRef.current = null
+      if (hlsRef.current === hls) hlsRef.current = null
       video.removeAttribute('src')
-      video.load()
+      try {
+        video.load()
+      } catch {
+        // Ignore teardown races in older browsers.
+      }
     }
-  }, [src, reloadKey])
+  }, [src, reloadKey, syncProgressDom])
+
+  useEffect(() => {
+    startedRef.current = false
+    lastTimeRef.current = 0
+    lastSecondRef.current = -1
+    endedFiredRef.current = false
+  }, [startKey])
+
+  /* Smooth seek bar while playing without per-frame React renders. */
+  useEffect(() => {
+    if (status !== 'playing') return undefined
+    let frame = 0
+    const tick = () => {
+      const video = videoRef.current
+      if (video) {
+        const time = video.currentTime || 0
+        lastTimeRef.current = time
+        syncProgressDom(time)
+        const second = Math.floor(time)
+        if (second !== lastSecondRef.current) {
+          lastSecondRef.current = second
+          setCurrentTime(time)
+        }
+      }
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [status, syncProgressDom])
 
   useEffect(() => {
     const video = videoRef.current
@@ -125,20 +964,82 @@ export function VideoPlayer({
 
   useEffect(() => {
     const video = videoRef.current
-    if (!video || !subtitleTrackUrl) return
-    // Give the track a tick to register before enabling it.
-    const timer = setTimeout(() => {
+    if (!video) return undefined
+    const apply = () => {
       Array.from(video.textTracks || []).forEach((track) => {
-        track.mode = 'showing'
+        track.mode = subtitleTrackUrl ? 'showing' : 'disabled'
       })
-    }, 60)
+    }
+    apply()
+    const timer = setTimeout(apply, 80)
     return () => clearTimeout(timer)
   }, [subtitleTrackUrl, src])
 
   useEffect(() => {
-    const handler = () => setIsFullscreen(Boolean(document.fullscreenElement))
-    document.addEventListener('fullscreenchange', handler)
-    return () => document.removeEventListener('fullscreenchange', handler)
+    if (status !== 'loading' && status !== 'buffering') {
+      setShowSpinner(false)
+      return undefined
+    }
+    const timer = setTimeout(() => setShowSpinner(true), status === 'buffering' ? 180 : 320)
+    return () => clearTimeout(timer)
+  }, [status])
+
+  useEffect(() => {
+    if (status === 'playing') {
+      scheduleHide()
+      return undefined
+    }
+    clearTimeout(controlsTimerRef.current)
+    setControlsVisible(true)
+    return undefined
+  }, [status, scheduleHide])
+
+  useEffect(() => {
+    if (!notice) return undefined
+    noticeTimerRef.current = setTimeout(() => setNotice(''), 3200)
+    return () => clearTimeout(noticeTimerRef.current)
+  }, [notice])
+
+  useEffect(() => {
+    if (!settingsOpen) return undefined
+    const onPointerDown = (event) => {
+      if (settingsRef.current && !settingsRef.current.contains(event.target)) {
+        suppressTapUntilRef.current = performance.now() + 400
+        setSettingsOpen(false)
+        scheduleHide()
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [settingsOpen, scheduleHide])
+
+  useEffect(() => {
+    const container = containerRef.current
+    const video = videoRef.current
+    setFullscreenSupported(
+      Boolean(
+        container &&
+          (typeof container.requestFullscreen === 'function' ||
+            typeof container.webkitRequestFullscreen === 'function' ||
+            typeof video?.webkitEnterFullscreen === 'function'),
+      ),
+    )
+    const sync = () => {
+      const element = document.fullscreenElement || document.webkitFullscreenElement || null
+      setIsFullscreen(element === containerRef.current)
+    }
+    const enterNative = () => setIsFullscreen(true)
+    const leaveNative = () => setIsFullscreen(false)
+    document.addEventListener('fullscreenchange', sync)
+    document.addEventListener('webkitfullscreenchange', sync)
+    video?.addEventListener('webkitbeginfullscreen', enterNative)
+    video?.addEventListener('webkitendfullscreen', leaveNative)
+    return () => {
+      document.removeEventListener('fullscreenchange', sync)
+      document.removeEventListener('webkitfullscreenchange', sync)
+      video?.removeEventListener('webkitbeginfullscreen', enterNative)
+      video?.removeEventListener('webkitendfullscreen', leaveNative)
+    }
   }, [])
 
   useEffect(() => {
@@ -146,7 +1047,7 @@ export function VideoPlayer({
     const orientation = window.screen?.orientation
     if (orientation?.lock) {
       orientation.lock('landscape').catch(() => {
-        // Orientation lock is optional and unsupported on many desktop browsers.
+        // Orientation lock is optional and unsupported on many browsers.
       })
     }
     return () => {
@@ -158,129 +1059,193 @@ export function VideoPlayer({
     }
   }, [isFullscreen])
 
-  const togglePlay = useCallback(() => {
+  useEffect(() => {
     const video = videoRef.current
-    if (!video) return
-    if (video.paused) {
-      video.play().catch(() => {
-        setError('Pemutaran diblokir browser. Tekan play sekali lagi.')
-      })
-    } else {
-      video.pause()
+    if (!video) return undefined
+    const enter = () => setIsPip(true)
+    const leave = () => setIsPip(false)
+    video.addEventListener('enterpictureinpicture', enter)
+    video.addEventListener('leavepictureinpicture', leave)
+    return () => {
+      video.removeEventListener('enterpictureinpicture', enter)
+      video.removeEventListener('leavepictureinpicture', leave)
     }
   }, [])
 
-  const seek = (value) => {
-    const video = videoRef.current
-    if (!video) return
-    const next = Number(value)
-    video.currentTime = next
-    setCurrentTime(next)
-    lastSecondRef.current = Math.floor(next)
-    lastTimeRef.current = next
-  }
+  /* Global keyboard shortcuts: registered once, cleaned up on unmount. */
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.defaultPrevented || event.isComposing) return
+      if (event.altKey || event.ctrlKey || event.metaKey) return
+      if (isTypingTarget(event.target)) return
+      const key = event.key
+      const target = event.target
+      const tag = target?.tagName ? String(target.tagName).toLowerCase() : ''
+      const isButton =
+        tag === 'button' || tag === 'a' || target?.getAttribute?.('role') === 'button'
+      if ((key === ' ' || key === 'Enter') && isButton) return
 
-  const toggleFullscreen = async () => {
-    const container = containerRef.current
-    if (!container) return
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen()
-      else await container.requestFullscreen()
-    } catch {
-      setError('Fullscreen tidak dapat diaktifkan di browser ini.')
-    }
-  }
+      const actions = activeActionsRef.current
+      const ui = uiStateRef.current
 
-  const togglePip = async () => {
-    const video = videoRef.current
-    if (!video || !document.pictureInPictureEnabled) return
-    try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture()
-      else await video.requestPictureInPicture()
-    } catch {
-      setError('Picture-in-picture tidak dapat diaktifkan.')
-    }
-  }
-
-  const onLoadedMetadata = () => {
-    const video = videoRef.current
-    if (!video) return
-    setDuration(video.duration || 0)
-    if (!startedRef.current) {
-      startedRef.current = true
-      if (startTime > 0 && startTime < (video.duration || Infinity) - 5) {
-        video.currentTime = startTime
-        lastTimeRef.current = startTime
+      if (key === ' ' || key === 'k' || key === 'K') {
+        if (event.repeat) {
+          event.preventDefault()
+          return
+        }
+        event.preventDefault()
+        actions.revealControls()
+        actions.togglePlay()
+        return
       }
-    } else if (lastTimeRef.current > 0) {
-      const resumeAt = lastTimeRef.current
-      video.currentTime = resumeAt < (video.duration || Infinity) - 2 ? resumeAt : 0
+      if (key === 'ArrowLeft' || key === 'ArrowRight') {
+        event.preventDefault()
+        actions.revealControls()
+        actions.seekBy(key === 'ArrowLeft' ? -5 : 5)
+        return
+      }
+      if (key === 'j' || key === 'J') {
+        event.preventDefault()
+        actions.revealControls()
+        actions.seekBy(-SKIP_SECONDS)
+        return
+      }
+      if (key === 'l' || key === 'L') {
+        event.preventDefault()
+        actions.revealControls()
+        actions.seekBy(SKIP_SECONDS)
+        return
+      }
+      if (key === 'm' || key === 'M') {
+        event.preventDefault()
+        actions.revealControls()
+        actions.toggleMute()
+        return
+      }
+      if (key === 'f' || key === 'F') {
+        event.preventDefault()
+        actions.revealControls()
+        actions.toggleFullscreen()
+        return
+      }
+      if (key === 'ArrowUp' || key === 'ArrowDown') {
+        event.preventDefault()
+        actions.revealControls()
+        actions.adjustVolume(key === 'ArrowUp' ? 0.1 : -0.1)
+        return
+      }
+      if (/^[0-9]$/.test(key)) {
+        event.preventDefault()
+        actions.revealControls()
+        actions.seekToPercent(Number(key) * 10)
+        return
+      }
+      if (key === 'Escape') {
+        if (ui.settingsOpen) {
+          event.preventDefault()
+          setSettingsOpen(false)
+        } else if (ui.isFullscreen) {
+          event.preventDefault()
+          actions.exitFullscreen()
+        }
+      }
     }
-    if (wasPlayingRef.current) {
-      video.play().catch(() => {})
-    }
-    if (shouldAutoResumeRef.current) {
-      shouldAutoResumeRef.current = false
-      video.play().catch(() => {})
-    }
-  }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [])
 
-  const onTimeUpdate = () => {
-    const video = videoRef.current
-    if (!video) return
-    const time = video.currentTime || 0
-    lastTimeRef.current = time
-    // The clock only displays whole seconds. Re-rendering the controls on every
-    // `timeupdate` event (often 4x/second) wastes main-thread work on low-end
-    // devices, so only commit state when the visible second changes.
-    const second = Math.floor(time)
-    if (second !== lastSecondRef.current) {
-      lastSecondRef.current = second
-      setCurrentTime(time)
-    }
-    progressRef.current?.(time, video.duration || 0)
-  }
-
-  const activeSubtitle = subtitles.find((subtitle) => subtitle.id === selectedSubtitle)
+  /* Remove every timer if the player unmounts mid-interaction. */
+  useEffect(
+    () => () => {
+      clearTimeout(controlsTimerRef.current)
+      clearTimeout(cueTimerRef.current)
+      clearTimeout(noticeTimerRef.current)
+      clearTimeout(tapRef.current.timer)
+    },
+    [],
+  )
 
   return (
     <div
       ref={containerRef}
-      className="group relative w-full overflow-hidden rounded-2xl border border-white/[0.09] bg-black shadow-cinema"
+      role="region"
+      aria-label={title ? `Pemutar video: ${title}` : 'Pemutar video'}
+      onPointerMove={revealControls}
+      className={`group/player player-root relative w-full overflow-hidden bg-black shadow-cinema ${
+        isFullscreen
+          ? 'h-full rounded-none border-0'
+          : 'rounded-2xl border border-white/[0.09]'
+      } ${controlsVisible ? '' : 'cursor-none'}`}
     >
-      <div className="relative aspect-video max-h-[78vh] w-full">
+      <div
+        className={`relative w-full ${
+          isFullscreen ? 'h-full' : 'aspect-video max-h-[78vh]'
+        }`}
+      >
         <video
           ref={videoRef}
           poster={poster}
           playsInline
           preload="metadata"
-          className="h-full w-full bg-black object-contain"
-          onLoadStart={() => setBuffering(true)}
-          onLoadedMetadata={onLoadedMetadata}
-          onDurationChange={() => setDuration(videoRef.current?.duration || 0)}
-          onTimeUpdate={onTimeUpdate}
-          onPlay={() => {
-            setPlaying(true)
-            wasPlayingRef.current = true
+          aria-label={title ? `Video ${title}` : 'Video'}
+          className="absolute inset-0 h-full w-full bg-black object-contain"
+          onLoadedMetadata={handleLoadedMetadata}
+          onDurationChange={syncDuration}
+          onTimeUpdate={handleTimeUpdate}
+          onProgress={refreshBuffered}
+          onSeeked={() => {
+            const video = videoRef.current
+            if (!video) return
+            const time = video.currentTime || 0
+            setCurrentTime(time)
+            syncProgressDom(time)
+            refreshBuffered()
+          }}
+          onPlay={() => setStatus('playing')}
+          onPlaying={() => {
+            setStatus('playing')
+            refreshBuffered()
           }}
           onPause={() => {
-            setPlaying(false)
-            wasPlayingRef.current = false
+            const video = videoRef.current
+            if (!video) return
+            if (video.ended) {
+              setStatus('ended')
+              return
+            }
+            // A source swap empties the element; do not report that as a pause.
+            if (video.readyState === 0 && !video.currentSrc) return
+            setStatus('paused')
           }}
-          onWaiting={() => setBuffering(true)}
-          onStalled={() => setBuffering(true)}
-          onPlaying={() => setBuffering(false)}
-          onCanPlay={() => setBuffering(false)}
-          onEnded={() => {
-            setPlaying(false)
-            onEnded?.()
+          onWaiting={() => {
+            if (videoRef.current && !videoRef.current.paused) setStatus('buffering')
           }}
-          onError={() => {
-            if (!src) return
-            setBuffering(false)
-            setError('Sumber video tidak dapat diputar melalui proxy. Coba lagi atau pilih server lain.')
+          onStalled={() => {
+            if (videoRef.current && !videoRef.current.paused) setStatus('buffering')
           }}
-          onClick={togglePlay}
+          onCanPlay={() => {
+            const video = videoRef.current
+            if (!video) return
+            setStatus((current) => {
+              if (current === 'loading') return video.paused ? 'ready' : 'playing'
+              if (current === 'buffering' && !video.paused) return 'playing'
+              return current
+            })
+          }}
+          onEnded={handleEnded}
+          onError={handleVideoError}
+          onVolumeChange={() => {
+            const video = videoRef.current
+            if (!video) return
+            setVolume(video.volume)
+            setMuted(video.muted)
+            writeStored(VOLUME_STORAGE_KEY, video.volume)
+            writeStored(MUTED_STORAGE_KEY, video.muted)
+          }}
+          onRateChange={() => {
+            const video = videoRef.current
+            if (video) setSpeed(video.playbackRate)
+          }}
         >
           {subtitleTrackUrl && (
             <track
@@ -293,38 +1258,90 @@ export function VideoPlayer({
           )}
         </video>
 
-        {buffering && !error && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <Loader2 className="h-10 w-10 animate-spin text-accent" />
+        {/* Click/tap surface: single click play/pause, double click ±10s. */}
+        <div
+          ref={surfaceRef}
+          className="absolute inset-0 z-10 touch-manipulation select-none"
+          onPointerDown={handleSurfacePointerDown}
+          onPointerMove={handleSurfacePointerMove}
+          onPointerUp={handleSurfacePointerUp}
+          onPointerCancel={resetSurfaceGesture}
+          onDoubleClick={(event) => event.preventDefault()}
+        />
+
+        {showSpinner && !errorMessage && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/45 shadow-xl ring-1 ring-white/10 backdrop-blur-sm">
+              <Loader2 className="h-6 w-6 animate-spin text-white" />
+            </span>
           </div>
         )}
 
-        {!playing && !buffering && !error && (
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label="Play"
-            className="absolute inset-0 flex items-center justify-center bg-black/20 transition hover:bg-black/30"
-          >
-            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-white text-black shadow-2xl transition hover:scale-105">
-              <Play className="ml-1 h-7 w-7 fill-current" />
+        {showBigPlay && !errorMessage && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-white/95 text-black shadow-2xl sm:h-20 sm:w-20">
+              <Play className="ml-1 h-7 w-7 fill-current sm:h-9 sm:w-9" />
             </span>
-          </button>
+          </div>
         )}
 
-        {error && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/85 px-6 text-center">
-            <p className="max-w-md text-sm text-red-200">{error}</p>
+        {episodeLabel && (
+          <div
+            className={`pointer-events-none absolute inset-x-0 top-0 z-20 hidden bg-gradient-to-b from-black/80 via-black/40 to-transparent px-4 pb-12 pt-3 transition-opacity duration-200 sm:block ${
+              controlsVisible ? 'opacity-100' : 'opacity-0'
+            }`}
+            style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))' }}
+          >
+            <p className="truncate text-sm font-semibold text-white drop-shadow sm:text-base">
+              {title}
+            </p>
+            <p className="mt-0.5 text-[11px] text-white/70 sm:text-xs">{episodeLabel}</p>
+          </div>
+        )}
+
+        {skipCue && (
+          <div
+            key={skipCue.id}
+            className="player-skip-cue pointer-events-none absolute z-20 flex flex-col items-center gap-1.5"
+            style={{ left: skipCue.x, top: skipCue.y }}
+          >
+            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white shadow-2xl ring-1 ring-white/20 backdrop-blur-sm">
+              {skipCue.direction < 0 ? (
+                <RotateCcw className="h-7 w-7" />
+              ) : (
+                <RotateCw className="h-7 w-7" />
+              )}
+            </span>
+            <span className="rounded-full bg-black/60 px-2.5 py-1 text-xs font-semibold text-white shadow-lg">
+              {skipCue.seconds} seconds
+            </span>
+          </div>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute left-1/2 top-3 z-50 max-w-[90%] -translate-x-1/2 rounded-full bg-black/85 px-3 py-1.5 text-center text-[11px] font-medium text-white shadow-lg ring-1 ring-white/15"
+          >
+            {notice}
+          </div>
+        )}
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/85 px-5 text-center backdrop-blur-sm"
+          >
+            <span className="flex h-12 w-12 items-center justify-center rounded-full border border-red-500/30 bg-red-500/10 text-red-300">
+              <AlertTriangle className="h-5 w-5" />
+            </span>
+            <p className="max-w-md text-sm leading-relaxed text-red-100">{errorMessage}</p>
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setError('')
-                  wasPlayingRef.current = true
-                  onRetry?.()
-                  setReloadKey((value) => value + 1)
-                }}
-                className="btn-primary min-h-[40px] px-4 text-xs"
+                onClick={handleRetry}
+                className="btn-primary min-h-[42px] px-4 text-xs"
               >
                 <RotateCcw className="h-4 w-4" />
                 Coba Lagi
@@ -332,8 +1349,8 @@ export function VideoPlayer({
               {onNextSource && (
                 <button
                   type="button"
-                  onClick={onNextSource}
-                  className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/10"
+                  onClick={handleNextSource}
+                  className="btn-secondary min-h-[42px] px-4 text-xs"
                 >
                   <Server className="h-4 w-4" />
                   Server Lain
@@ -344,7 +1361,7 @@ export function VideoPlayer({
                   href={src}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/10"
+                  className="btn-ghost min-h-[42px] px-4 text-xs"
                 >
                   <ExternalLink className="h-4 w-4" />
                   Buka Sumber
@@ -354,188 +1371,436 @@ export function VideoPlayer({
           </div>
         )}
 
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pb-2 pt-12 sm:px-4">
-          <input
-            type="range"
-            min={0}
-            max={duration || 0}
-            step={0.1}
-            value={Math.min(currentTime, duration || 0)}
-            onChange={(event) => seek(event.target.value)}
-            aria-label="Seek"
-            className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/25 accent-accent"
-          />
+        {status === 'ended' && !errorMessage && (
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center px-5">
+            <div className="pointer-events-auto flex flex-col items-center gap-3 rounded-2xl border border-white/10 bg-black/80 px-6 py-5 text-center shadow-2xl backdrop-blur-md">
+              <p className="text-sm font-semibold text-white">Pemutaran selesai</p>
+              <button
+                type="button"
+                onClick={togglePlay}
+                className="btn-light min-h-[42px] px-4 text-xs"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Putar ulang
+              </button>
+            </div>
+          </div>
+        )}
 
-          <div className="mt-2 flex items-center gap-1.5 text-white sm:gap-2">
-            <button
-              type="button"
-              onClick={togglePlay}
-              aria-label={playing ? 'Pause' : 'Play'}
-              className="flex h-10 w-10 items-center justify-center rounded-lg transition hover:bg-white/10"
-            >
-              {playing ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
-            </button>
+        {/* Bottom controls overlay with gradient, auto-hidden while playing. */}
+        <div
+          className={`absolute inset-x-0 bottom-0 z-30 transition-opacity duration-200 ${
+            controlsVisible ? 'opacity-100' : 'opacity-0'
+          }`}
+          onPointerEnter={handleControlsEnter}
+          onPointerLeave={handleControlsLeave}
+          onFocusCapture={handleControlsFocus}
+          onBlurCapture={handleControlsBlur}
+        >
+          <div
+            className="bg-gradient-to-t from-black/95 via-black/70 to-transparent pt-10 sm:pt-14"
+            style={{
+              paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom, 0px))',
+              paddingLeft: 'max(0.625rem, env(safe-area-inset-left, 0px))',
+              paddingRight: 'max(0.625rem, env(safe-area-inset-right, 0px))',
+            }}
+          >
+            <div className="relative pb-1">
+              {(scrub || hover) && (
+                <div
+                  className="pointer-events-none absolute bottom-full z-30 mb-1 -translate-x-1/2 rounded-md bg-black/90 px-2 py-1 text-[11px] font-semibold tabular-nums text-white shadow-lg ring-1 ring-white/10"
+                  style={{ left: `${clamp((scrub || hover).ratio * 100, 6, 94)}%` }}
+                >
+                  {formatClock((scrub || hover).time)}
+                </div>
+              )}
+              <div
+                ref={seekBarRef}
+                role="slider"
+                tabIndex={0}
+                aria-label="Posisi pemutaran"
+                aria-valuemin={0}
+                aria-valuemax={Math.max(1, Math.round(duration || 0))}
+                aria-valuenow={Math.floor(displayTime)}
+                aria-valuetext={
+                  isLive
+                    ? `${formatClock(displayTime)}, siaran langsung`
+                    : `${formatClock(displayTime)} dari ${formatClock(duration)}`
+                }
+                onPointerDown={handleSeekPointerDown}
+                onPointerMove={handleSeekPointerMove}
+                onPointerUp={finishScrub}
+                onPointerCancel={finishScrub}
+                onLostPointerCapture={finishScrub}
+                onPointerLeave={() => {
+                  if (!scrubRef.current) setHover(null)
+                }}
+                onKeyDown={handleSeekKeyDown}
+                className="group/seek relative flex h-6 w-full cursor-pointer touch-none select-none items-center outline-none sm:h-5"
+              >
+                <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 transition-[height] duration-150 group-hover/seek:h-2">
+                  {buffered.map((segment, index) => (
+                    <span
+                      key={index}
+                      className="absolute inset-y-0 bg-white/30"
+                      style={{ left: `${segment.left}%`, width: `${segment.width}%` }}
+                    />
+                  ))}
+                  <span
+                    ref={progressFillRef}
+                    className="absolute inset-y-0 left-0 w-full origin-left rounded-full bg-accent"
+                    style={{ transform: 'scaleX(0)' }}
+                  />
+                </div>
+                <span
+                  ref={progressKnobRef}
+                  className={`pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_0_3px_rgba(0,0,0,0.35)] transition-opacity ${
+                    scrub ? 'opacity-100' : 'opacity-0 group-hover/seek:opacity-100'
+                  }`}
+                  style={{ left: '0%' }}
+                />
+              </div>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setMuted((value) => !value)}
-              aria-label={muted ? 'Unmute' : 'Mute'}
-              className="flex h-10 w-10 items-center justify-center rounded-lg transition hover:bg-white/10"
-            >
-              {muted || volume === 0 ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
-            </button>
-
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={muted ? 0 : volume}
-              onChange={(event) => {
-                const next = Number(event.target.value)
-                setVolume(next)
-                setMuted(next === 0)
-              }}
-              aria-label="Volume"
-              className="hidden h-1.5 w-20 cursor-pointer appearance-none rounded-full bg-white/25 accent-accent sm:block"
-            />
-
-            <span className="ml-1 whitespace-nowrap text-xs text-white/65">
-              {formatClock(currentTime)} / {formatClock(duration)}
-            </span>
-
-            <div className="ml-auto flex items-center gap-1">
-              {activeSubtitle && (
-                <span className="hidden max-w-[120px] truncate rounded bg-black/40 px-2 py-1 text-[11px] text-white/60 sm:inline">
-                  {subtitleLoading ? 'Memuat subtitle...' : activeSubtitle.language}
+            <div className="mt-1 flex items-center gap-0.5 text-white sm:gap-1">
+              {episodeNavigation && (
+                <span className="hidden items-center gap-0.5 sm:flex">
+                  <ControlButton
+                    label="Episode sebelumnya"
+                    align="start"
+                    disabled={!episodeNavigation.hasPrevious}
+                    onClick={episodeNavigation.onPrevious}
+                  >
+                    <SkipBack className="h-5 w-5" />
+                  </ControlButton>
                 </span>
               )}
 
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen((value) => !value)}
-                  aria-label="Pengaturan"
-                  className="flex h-10 w-10 items-center justify-center rounded-lg transition hover:bg-white/10"
-                >
-                  <Settings className="h-5 w-5" />
-                </button>
+              <ControlButton
+                label="Mundur 10 detik"
+                shortcut="J"
+                align="start"
+                onClick={() => seekBy(-SKIP_SECONDS)}
+              >
+                <span className="relative flex h-5 w-5 items-center justify-center">
+                  <RotateCcw className="h-5 w-5" />
+                  <span className="absolute text-[8px] font-extrabold leading-none">10</span>
+                </span>
+              </ControlButton>
 
-                {settingsOpen && (
-                  <div className="absolute bottom-12 right-0 w-60 overflow-hidden rounded-xl border border-white/10 bg-[#111]/95 shadow-2xl backdrop-blur-xl">
-                    <div className="max-h-[60vh] overflow-y-auto p-3">
-                      <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-textTertiary">
-                        Kualitas
-                      </p>
-                      <div className="mb-3 flex flex-wrap gap-1.5">
-                        {qualities.length === 0 ? (
-                          <span className="text-xs text-textTertiary">Tidak tersedia</span>
-                        ) : (
-                          qualities.map((quality) => (
-                            <button
-                              key={quality.id}
-                              type="button"
-                              onClick={() => onQualityChange?.(quality.id)}
-                              className={`rounded px-2 py-1 text-xs font-medium transition ${
-                                quality.id === selectedQuality
-                                  ? 'bg-accent text-white'
-                                  : 'bg-white/[0.06] text-textSecondary hover:bg-white/10 hover:text-white'
-                              }`}
-                            >
-                              {quality.label}
-                            </button>
-                          ))
-                        )}
-                      </div>
-
-                      <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-textTertiary">
-                        Kecepatan
-                      </p>
-                      <div className="mb-3 flex flex-wrap gap-1.5">
-                        {SPEEDS.map((value) => (
-                          <button
-                            key={value}
-                            type="button"
-                            onClick={() => setSpeed(value)}
-                            className={`rounded px-2 py-1 text-xs font-medium transition ${
-                              speed === value
-                                ? 'bg-accent text-white'
-                                : 'bg-white/[0.06] text-textSecondary hover:bg-white/10 hover:text-white'
-                            }`}
-                          >
-                            {value}x
-                          </button>
-                        ))}
-                      </div>
-
-                      <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-textTertiary">
-                        Subtitle
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onSubtitleChange?.('')}
-                          className={`rounded px-2 py-1 text-xs font-medium transition ${
-                            !selectedSubtitle
-                              ? 'bg-accent text-white'
-                              : 'bg-white/[0.06] text-textSecondary hover:bg-white/10 hover:text-white'
-                          }`}
-                        >
-                          Off
-                        </button>
-                        {subtitles.map((subtitle) => (
-                          <button
-                            key={subtitle.id}
-                            type="button"
-                            onClick={() => onSubtitleChange?.(subtitle.id)}
-                            className={`max-w-full truncate rounded px-2 py-1 text-xs font-medium transition ${
-                              subtitle.id === selectedSubtitle
-                                ? 'bg-accent text-white'
-                                : 'bg-white/[0.06] text-textSecondary hover:bg-white/10 hover:text-white'
-                            }`}
-                            title={subtitle.language}
-                          >
-                            {subtitle.language}
-                          </button>
-                        ))}
-                      </div>
-                      {subtitleLoading && (
-                        <p className="mt-2 text-xs text-red-300">Memuat subtitle...</p>
-                      )}
-                      {subtitleError && <p className="mt-2 text-xs text-red-300">{subtitleError}</p>}
-                      {!subtitles.length && (
-                        <p className="mt-2 text-xs text-textTertiary">Tidak ada track subtitle.</p>
-                      )}
-                    </div>
-                  </div>
+              <ControlButton
+                label={playing ? 'Jeda' : 'Putar'}
+                shortcut="K"
+                onClick={togglePlay}
+                className="h-11 w-11"
+              >
+                {playing ? (
+                  <Pause className="h-5 w-5 fill-current" />
+                ) : (
+                  <Play className="ml-0.5 h-5 w-5 fill-current" />
                 )}
-              </div>
+              </ControlButton>
 
-              {pipSupported && (
-                <button
-                  type="button"
-                  onClick={togglePip}
-                  aria-label="Picture in picture"
-                  className="flex h-10 w-10 items-center justify-center rounded-lg transition hover:bg-white/10"
-                >
-                  <PictureInPicture2 className="h-5 w-5" />
-                </button>
+              <ControlButton
+                label="Maju 10 detik"
+                shortcut="L"
+                onClick={() => seekBy(SKIP_SECONDS)}
+              >
+                <span className="relative flex h-5 w-5 items-center justify-center">
+                  <RotateCw className="h-5 w-5" />
+                  <span className="absolute text-[8px] font-extrabold leading-none">10</span>
+                </span>
+              </ControlButton>
+
+              {episodeNavigation && (
+                <span className="hidden items-center gap-0.5 sm:flex">
+                  <ControlButton
+                    label="Episode berikutnya"
+                    disabled={!episodeNavigation.hasNext}
+                    onClick={episodeNavigation.onNext}
+                  >
+                    <SkipForward className="h-5 w-5" />
+                  </ControlButton>
+                </span>
               )}
 
-              <button
-                type="button"
-                onClick={toggleFullscreen}
-                aria-label="Fullscreen"
-                className="flex h-10 w-10 items-center justify-center rounded-lg transition hover:bg-white/10"
+              <ControlButton
+                label={muted || volume === 0 ? 'Nyalakan suara' : 'Bisukan'}
+                shortcut="M"
+                active={muted || volume === 0}
+                onClick={toggleMute}
               >
-                {isFullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
-              </button>
+                {muted || volume === 0 ? (
+                  <VolumeX className="h-5 w-5" />
+                ) : volume < 0.5 ? (
+                  <Volume1 className="h-5 w-5" />
+                ) : (
+                  <Volume2 className="h-5 w-5" />
+                )}
+              </ControlButton>
+
+              <span className="mx-1 hidden items-center sm:flex">
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={muted ? 0 : volume}
+                  aria-label="Volume"
+                  onChange={(event) => {
+                    const next = Number(event.target.value)
+                    const video = videoRef.current
+                    if (!video) return
+                    video.volume = next
+                    video.muted = next === 0
+                  }}
+                  className="h-1 w-16 cursor-pointer appearance-none rounded-full bg-white/25 accent-accent"
+                />
+              </span>
+
+              <span className="ml-0.5 whitespace-nowrap text-[10px] font-medium tabular-nums text-white/80 sm:ml-1 sm:text-xs">
+                {isLive ? (
+                  <>
+                    <span className="mr-1 inline-flex items-center rounded bg-accent px-1 py-0.5 align-middle text-[9px] font-bold uppercase tracking-wide text-white">
+                      Live
+                    </span>
+                    {formatClock(displayTime)}
+                  </>
+                ) : (
+                  <>
+                    {formatClock(displayTime)}
+                    <span className="mx-1 text-white/40">/</span>
+                    {duration > 0 ? formatClock(duration) : '--:--'}
+                  </>
+                )}
+              </span>
+
+              <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
+                {subtitles.length > 0 && (
+                  <span className="hidden items-center sm:flex">
+                    <ControlButton
+                      label={selectedSubtitle ? 'Matikan subtitle' : 'Pilih subtitle'}
+                      active={Boolean(selectedSubtitle)}
+                      onClick={() => {
+                        if (selectedSubtitle) onSubtitleChange?.('')
+                        else openSettings('subtitle')
+                      }}
+                    >
+                      <Subtitles className="h-5 w-5" />
+                    </ControlButton>
+                  </span>
+                )}
+
+                <div ref={settingsRef} className="relative">
+                  <ControlButton
+                    label="Pengaturan"
+                    active={settingsOpen}
+                    onClick={() => (settingsOpen ? closeSettings() : openSettings(settingsTab))}
+                  >
+                    <Settings className="h-5 w-5" />
+                  </ControlButton>
+
+                  {settingsOpen && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="Tutup pengaturan"
+                        tabIndex={-1}
+                        onClick={closeSettings}
+                        className="fixed inset-0 z-40 cursor-default bg-black/50 sm:hidden"
+                      />
+                      <div
+                        role="dialog"
+                        aria-label="Pengaturan pemutar"
+                        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] z-50 max-h-[70vh] overflow-hidden rounded-2xl border border-white/10 bg-[#111]/95 text-white shadow-2xl backdrop-blur-xl sm:absolute sm:inset-x-auto sm:bottom-full sm:right-0 sm:mb-2 sm:max-h-[min(55vh,22rem)] sm:w-[20rem]"
+                      >
+                        <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2.5">
+                          <p className="text-xs font-semibold">Pengaturan pemutar</p>
+                          <button
+                            type="button"
+                            onClick={closeSettings}
+                            aria-label="Tutup pengaturan"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-white/70 transition hover:bg-white/10 hover:text-white"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+
+                        <div className="flex gap-1 border-b border-white/10 p-1.5">
+                          {SETTINGS_TABS.map(({ id, label, Icon }) => (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => setSettingsTab(id)}
+                              aria-pressed={settingsTab === id}
+                              className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold transition ${
+                                settingsTab === id
+                                  ? 'bg-white/10 text-white'
+                                  : 'text-white/60 hover:bg-white/5 hover:text-white'
+                              }`}
+                            >
+                              <Icon className="h-3.5 w-3.5" />
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="max-h-[42vh] overflow-y-auto p-3 sm:max-h-[16rem]">
+                          {settingsTab === 'quality' && (
+                            <div>
+                              {qualities.length > 0 ? (
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  {qualities.map((quality) => {
+                                    const active = quality.id === selectedQuality
+                                    return (
+                                      <button
+                                        key={quality.id}
+                                        type="button"
+                                        onClick={() => onQualityChange?.(quality.id)}
+                                        aria-pressed={active}
+                                        className={`flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 text-xs font-semibold transition ${
+                                          active
+                                            ? 'bg-accent text-white'
+                                            : 'bg-white/[0.06] text-white/70 hover:bg-white/10 hover:text-white'
+                                        }`}
+                                      >
+                                        {active && <Check className="h-3.5 w-3.5" />}
+                                        {quality.label}
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                              ) : (
+                                <p className="text-xs text-white/55">
+                                  Tidak ada pilihan kualitas untuk sumber ini.
+                                </p>
+                              )}
+                              {qualities.length === 1 && (
+                                <p className="mt-2 text-[11px] leading-relaxed text-white/45">
+                                  Sumber ini hanya menyediakan satu kualitas.
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {settingsTab === 'speed' && (
+                            <div>
+                              <div className="grid grid-cols-4 gap-1.5">
+                                {SPEEDS.map((value) => {
+                                  const active = speed === value
+                                  return (
+                                    <button
+                                      key={value}
+                                      type="button"
+                                      onClick={() => setSpeed(value)}
+                                      aria-pressed={active}
+                                      className={`flex min-h-[38px] items-center justify-center gap-1 rounded-lg text-xs font-semibold tabular-nums transition ${
+                                        active
+                                          ? 'bg-accent text-white'
+                                          : 'bg-white/[0.06] text-white/70 hover:bg-white/10 hover:text-white'
+                                      }`}
+                                    >
+                                      {value}×
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                              <p className="mt-2 text-[11px] text-white/45">
+                                Kecepatan saat ini: {speed}×
+                              </p>
+                            </div>
+                          )}
+
+                          {settingsTab === 'subtitle' && (
+                            <div className="flex flex-col gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onSubtitleChange?.('')}
+                                aria-pressed={!selectedSubtitle}
+                                className={`flex min-h-[38px] items-center gap-2 rounded-lg px-3 text-xs font-semibold transition ${
+                                  !selectedSubtitle
+                                    ? 'bg-accent text-white'
+                                    : 'bg-white/[0.06] text-white/70 hover:bg-white/10 hover:text-white'
+                                }`}
+                              >
+                                {!selectedSubtitle && <Check className="h-3.5 w-3.5" />}
+                                Nonaktif
+                              </button>
+                              {subtitles.map((subtitle) => {
+                                const active = subtitle.id === selectedSubtitle
+                                return (
+                                  <button
+                                    key={subtitle.id}
+                                    type="button"
+                                    onClick={() => onSubtitleChange?.(subtitle.id)}
+                                    aria-pressed={active}
+                                    className={`flex min-h-[38px] items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold transition ${
+                                      active
+                                        ? 'bg-accent text-white'
+                                        : 'bg-white/[0.06] text-white/70 hover:bg-white/10 hover:text-white'
+                                    }`}
+                                  >
+                                    {active ? (
+                                      <Check className="h-3.5 w-3.5 flex-none" />
+                                    ) : (
+                                      <Subtitles className="h-3.5 w-3.5 flex-none opacity-60" />
+                                    )}
+                                    <span className="truncate">{subtitle.language}</span>
+                                  </button>
+                                )
+                              })}
+                              {subtitleLoading && (
+                                <p className="px-1 pt-1 text-[11px] text-white/60">
+                                  Memuat subtitle...
+                                </p>
+                              )}
+                              {subtitleError && (
+                                <p className="px-1 pt-1 text-[11px] text-red-300">{subtitleError}</p>
+                              )}
+                              {!subtitles.length && !subtitleLoading && (
+                                <p className="px-1 pt-1 text-[11px] text-white/55">
+                                  Tidak ada track subtitle untuk judul ini.
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {pipSupported && (
+                  <span className="hidden items-center sm:flex">
+                    <ControlButton
+                      label="Picture-in-Picture"
+                      active={isPip}
+                      onClick={togglePip}
+                    >
+                      <PictureInPicture2 className="h-5 w-5" />
+                    </ControlButton>
+                  </span>
+                )}
+
+                {fullscreenSupported && (
+                  <ControlButton
+                    label={isFullscreen ? 'Keluar fullscreen' : 'Fullscreen'}
+                    shortcut="F"
+                    align="end"
+                    onClick={toggleFullscreen}
+                  >
+                    {isFullscreen ? (
+                      <Minimize className="h-5 w-5" />
+                    ) : (
+                      <Maximize className="h-5 w-5" />
+                    )}
+                  </ControlButton>
+                )}
+              </div>
             </div>
           </div>
         </div>
       </div>
-
-      {title && <span className="sr-only">{title}</span>}
     </div>
   )
 }
