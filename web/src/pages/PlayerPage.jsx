@@ -388,7 +388,7 @@ export default function PlayerPage() {
           <p className="text-sm font-semibold text-white">Tidak ada sumber yang dapat diputar</p>
           <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-textSecondary">
             {streams.length === 0
-              ? 'API tidak mengembalikan sumber video untuk judul/episode ini.'
+              ? 'tidak mengembalikan sumber video untuk judul/episode ini.'
               : `${unsupportedStreams.length} sumber tersedia tetapi menggunakan format yang tidak didukung pemutar browser (mis. MPEG-DASH).`}
           </p>
           <button type="button" onClick={streamsResource.retry} className="btn-primary mt-5">
@@ -532,7 +532,7 @@ export default function PlayerPage() {
                 {subtitleError && <p className="text-[11px] text-red-300">{subtitleError}</p>}
                 {captionsResource.error && (
                   <p className="text-[11px] text-textTertiary">
-                    Track subtitle tidak dapat dimuat dari API.
+                    Track subtitle tidak dapat dimuat.
                   </p>
                 )}
                 {captions.length === 0 && !captionsResource.loading && (

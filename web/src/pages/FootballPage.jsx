@@ -234,7 +234,7 @@ export default function FootballPage() {
             Football Live
           </h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-textSecondary sm:text-[15px]">
-            Pertandingan live, jadwal, direct stream, dan daftar liga dari API.
+            Pertandingan live, jadwal, direct stream, dan daftar liga .
           </p>
         </div>
       </div>

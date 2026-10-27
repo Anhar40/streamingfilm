@@ -142,7 +142,7 @@ export function MatchPlayerModal({ match, onClose }) {
             Sumber stream
           </p>
           {streams.length === 0 ? (
-            <p className="text-sm text-textSecondary">Belum ada sumber yang tersedia dari API.</p>
+            <p className="text-sm text-textSecondary">Belum ada sumber yang tersedia.</p>
           ) : (
             <div className="flex flex-wrap gap-2">
               {streams.map((stream) => {

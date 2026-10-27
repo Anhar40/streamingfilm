@@ -5,7 +5,7 @@ export default function SeriesPage() {
   return (
     <CatalogPage
       title="TV Series"
-      subtitle="Katalog serial TV dari MovieBox API"
+      subtitle="Katalog serial TV"
       loader={getSeries}
       cacheKey="series"
       emptyTitle="Tidak ada serial"

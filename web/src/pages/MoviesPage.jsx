@@ -5,7 +5,7 @@ export default function MoviesPage() {
   return (
     <CatalogPage
       title="Movies"
-      subtitle="Katalog film dari MovieBox API"
+      subtitle="Katalog film"
       loader={getMovies}
       cacheKey="movies"
       emptyTitle="Tidak ada film"
