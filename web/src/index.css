@@ -1,0 +1,254 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    background: #080808;
+  }
+
+  body {
+    background:
+      radial-gradient(circle at 12% -8%, rgba(229, 9, 20, 0.1), transparent 28rem),
+      radial-gradient(circle at 92% 4%, rgba(255, 255, 255, 0.045), transparent 34rem),
+      #080808;
+    color: #f7f7f7;
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  ::selection {
+    background: rgba(229, 9, 20, 0.75);
+    color: #fff;
+  }
+
+  a,
+  button,
+  input,
+  select {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid #e50914;
+    outline-offset: 3px;
+  }
+
+  input[type='search']::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: #080808;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #303030;
+  border: 2px solid #080808;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #4a4a4a;
+}
+
+.safe-area-pb {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.gradient-bg {
+  background:
+    radial-gradient(circle at 8% 0%, rgba(229, 9, 20, 0.16), transparent 28rem),
+    linear-gradient(135deg, #171717 0%, #0b0b0b 65%);
+}
+
+.line-clamp-1 {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.line-clamp-2 {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.line-clamp-3 {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+@keyframes pulse-live {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(229, 9, 20, 0.4);
+  }
+  50% {
+    opacity: 0.78;
+    box-shadow: 0 0 0 5px rgba(229, 9, 20, 0);
+  }
+}
+
+.badge-live {
+  animation: pulse-live 2s infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.loader {
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  border-top: 2px solid #e50914;
+  border-radius: 50%;
+  width: 42px;
+  height: 42px;
+  animation: spin 0.8s linear infinite;
+}
+
+.card-hover {
+  transition:
+    transform 0.25s ease,
+    border-color 0.25s ease,
+    background-color 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.card-hover:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+}
+
+@layer components {
+  .page-shell {
+    @apply mx-auto w-full max-w-[1600px] px-4 sm:px-6 lg:px-10;
+  }
+
+  .eyebrow {
+    @apply inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.22em] text-textSecondary;
+  }
+
+  .eyebrow::before {
+    content: '';
+    @apply h-px w-5 bg-accent;
+  }
+
+  .btn-primary {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-white shadow-glow transition duration-200 hover:bg-accentHover hover:shadow-[0_0_0_1px_rgba(229,9,20,0.4),0_18px_45px_rgba(229,9,20,0.22)] active:scale-[0.98];
+  }
+
+  .btn-light {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-bold text-black transition duration-200 hover:bg-white/85 active:scale-[0.98];
+  }
+
+  .btn-secondary {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.055] px-5 py-2.5 text-sm font-semibold text-white backdrop-blur transition duration-200 hover:border-white/30 hover:bg-white/10 active:scale-[0.98];
+  }
+
+  .btn-ghost {
+    @apply inline-flex min-h-[40px] items-center justify-center gap-2 rounded-full border border-white/10 bg-white/[0.035] px-4 py-2 text-sm font-medium text-textSecondary transition duration-200 hover:border-white/20 hover:bg-white/[0.075] hover:text-white;
+  }
+
+  .surface-card {
+    @apply rounded-2xl border border-white/[0.08] bg-panel/90;
+  }
+
+  .input-dark {
+    @apply w-full rounded-xl border border-white/10 bg-white/[0.055] text-white placeholder:text-textTertiary transition focus:border-accent/70 focus:bg-white/[0.075] focus:outline-none focus:ring-2 focus:ring-accent/15;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.055] px-3 py-1 text-xs font-medium text-textSecondary;
+  }
+
+  .section-gap {
+    @apply mb-10 sm:mb-12;
+  }
+
+  .hover-poster {
+    @apply relative overflow-hidden rounded-xl bg-surface;
+  }
+
+  .hover-poster img {
+    @apply transition duration-500 ease-out;
+  }
+
+  .hover-poster:hover img {
+    @apply scale-[1.045];
+  }
+}
+
+/* Touch devices should not keep a desktop hover state after a tap. */
+@media (hover: none) {
+  .hover-poster:hover img {
+    transform: none;
+  }
+
+  .card-hover:hover {
+    transform: none;
+    box-shadow: none;
+  }
+}
+
+/* Respect the user's motion preference while keeping the loading indicator
+   readable as a status signal. */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .loader {
+    animation-duration: 0.8s !important;
+    animation-iteration-count: infinite !important;
+  }
+
+  .badge-live,
+  .animate-ping,
+  .animate-pulse {
+    animation: none !important;
+  }
+}
+
