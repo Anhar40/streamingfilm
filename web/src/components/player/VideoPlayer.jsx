@@ -36,6 +36,7 @@ const MUTED_STORAGE_KEY = 'moviebox.player.muted'
 
 const SETTINGS_TABS = [
   { id: 'quality', label: 'Kualitas', Icon: SlidersHorizontal },
+  { id: 'server', label: 'Server', Icon: Server },
   { id: 'speed', label: 'Kecepatan', Icon: Gauge },
   { id: 'subtitle', label: 'Subtitle', Icon: Subtitles },
 ]
@@ -198,6 +199,9 @@ export function VideoPlayer({
   qualities = [],
   selectedQuality = '',
   onQualityChange,
+  sources = [],
+  selectedSource = '',
+  onSourceChange,
   subtitles = [],
   selectedSubtitle = '',
   onSubtitleChange,
@@ -208,6 +212,7 @@ export function VideoPlayer({
   onEnded,
   onNextSource,
   onRetry,
+  onServerError,
   episodeNavigation,
 }) {
   const videoRef = useRef(null)
@@ -807,6 +812,13 @@ export function VideoPlayer({
     if (!src || teardownRef.current) return
     const video = videoRef.current
     if (!video) return
+    // Try to auto switch server before showing error
+    if (onServerError) {
+      setShowSpinner(false)
+      setNotice('Mencoba server lain...')
+      onServerError()
+      return
+    }
     setShowSpinner(false)
     setErrorMessage(mediaErrorMessage(video))
     setStatus('error')
@@ -894,11 +906,22 @@ export function VideoPlayer({
             hls.recoverMediaError()
             return
           }
-          fail(
-            data.type === Hls.ErrorTypes.NETWORK_ERROR
-              ? 'Stream tidak dapat dimuat melalui proxy. Coba lagi atau pilih server lain.'
-              : 'Stream gagal diputar oleh browser.',
-          )
+          if (onServerError && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            fail(
+              'Stream tidak dapat dimuat melalui proxy. Mencoba server lain...',
+            )
+            if (typeof setTimeout === 'function') {
+              setTimeout(() => onServerError(), 600)
+            } else {
+              onServerError()
+            }
+          } else {
+            fail(
+              data.type === Hls.ErrorTypes.NETWORK_ERROR
+                ? 'Stream tidak dapat dimuat melalui proxy. Coba lagi atau pilih server lain.'
+                : 'Stream gagal diputar oleh browser.',
+            )
+          }
           hls.destroy()
           if (hlsRef.current === hls) hlsRef.current = null
         })
@@ -972,6 +995,28 @@ export function VideoPlayer({
     }
     apply()
     const timer = setTimeout(apply, 80)
+    // subtitle styling
+    try {
+      const styleId = 'mbox-subtitle-style'
+      const styleContent = `
+        video::cue {
+          background: transparent !important;
+          color: #fff !important;
+          text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 4px #000 !important;
+          line-height: 1.4 !important;
+        }
+        video::-webkit-media-text-track-container {
+          bottom: 45px !important;
+        }
+      `
+      let style = document.getElementById(styleId)
+      if (!style) {
+        style = document.createElement('style')
+        style.id = styleId
+        document.head.appendChild(style)
+      }
+      style.textContent = styleContent
+    } catch {}
     return () => clearTimeout(timer)
   }, [subtitleTrackUrl, src])
 
@@ -1176,6 +1221,7 @@ export function VideoPlayer({
           ? 'h-full rounded-none border-0'
           : 'rounded-2xl border border-white/[0.09]'
       } ${controlsVisible ? '' : 'cursor-none'}`}
+      style={{ WebkitTapHighlightColor: 'transparent', touchAction: 'manipulation' }}
     >
       <div
         className={`relative w-full ${
@@ -1186,9 +1232,11 @@ export function VideoPlayer({
           ref={videoRef}
           poster={poster}
           playsInline
+          webkit-playsinline="true"
           preload="metadata"
           aria-label={title ? `Video ${title}` : 'Video'}
           className="absolute inset-0 h-full w-full bg-black object-contain"
+          style={{ touchAction: 'none' }}
           onLoadedMetadata={handleLoadedMetadata}
           onDurationChange={syncDuration}
           onTimeUpdate={handleTimeUpdate}
@@ -1261,12 +1309,14 @@ export function VideoPlayer({
         {/* Click/tap surface: single click play/pause, double click ±10s. */}
         <div
           ref={surfaceRef}
-          className="absolute inset-0 z-10 touch-manipulation select-none"
+          className="absolute inset-0 z-[15] touch-manipulation select-none"
           onPointerDown={handleSurfacePointerDown}
           onPointerMove={handleSurfacePointerMove}
           onPointerUp={handleSurfacePointerUp}
           onPointerCancel={resetSurfaceGesture}
+          onContextMenu={(e) => e.preventDefault()}
           onDoubleClick={(event) => event.preventDefault()}
+          style={{ touchAction: 'manipulation' }}
         />
 
         {showSpinner && !errorMessage && (
@@ -1278,7 +1328,7 @@ export function VideoPlayer({
         )}
 
         {showBigPlay && !errorMessage && (
-          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <div className="pointer-events-none absolute inset-0 z-[12] flex items-center justify-center">
             <span className="flex h-16 w-16 items-center justify-center rounded-full bg-white/95 text-black shadow-2xl sm:h-20 sm:w-20">
               <Play className="ml-1 h-7 w-7 fill-current sm:h-9 sm:w-9" />
             </span>
@@ -1302,18 +1352,18 @@ export function VideoPlayer({
         {skipCue && (
           <div
             key={skipCue.id}
-            className="player-skip-cue pointer-events-none absolute z-20 flex flex-col items-center gap-1.5"
+            className="player-skip-cue pointer-events-none absolute z-[65] flex flex-col items-center gap-1.5"
             style={{ left: skipCue.x, top: skipCue.y }}
           >
-            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white shadow-2xl ring-1 ring-white/20 backdrop-blur-sm">
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/60 text-white shadow-2xl ring-1 ring-white/25 backdrop-blur-sm sm:h-16 sm:w-16">
               {skipCue.direction < 0 ? (
-                <RotateCcw className="h-7 w-7" />
+                <RotateCcw className="h-6 w-6 sm:h-7 sm:w-7" />
               ) : (
-                <RotateCw className="h-7 w-7" />
+                <RotateCw className="h-6 w-6 sm:h-7 sm:w-7" />
               )}
             </span>
-            <span className="rounded-full bg-black/60 px-2.5 py-1 text-xs font-semibold text-white shadow-lg">
-              {skipCue.seconds} seconds
+            <span className="rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-semibold text-white shadow-lg sm:px-2.5 sm:py-1 sm:text-xs">
+              {skipCue.seconds} detik
             </span>
           </div>
         )}
@@ -1331,7 +1381,7 @@ export function VideoPlayer({
         {errorMessage && (
           <div
             role="alert"
-            className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/85 px-5 text-center backdrop-blur-sm"
+            className="absolute inset-0 z-[90] flex flex-col items-center justify-center gap-3 bg-black/85 px-5 text-center backdrop-blur-sm"
           >
             <span className="flex h-12 w-12 items-center justify-center rounded-full border border-red-500/30 bg-red-500/10 text-red-300">
               <AlertTriangle className="h-5 w-5" />
@@ -1389,7 +1439,7 @@ export function VideoPlayer({
 
         {/* Bottom controls overlay with gradient, auto-hidden while playing. */}
         <div
-          className={`absolute inset-x-0 bottom-0 z-30 transition-opacity duration-200 ${
+          className={`absolute inset-x-0 bottom-0 z-[80] transition-opacity duration-200 ${
             controlsVisible ? 'opacity-100' : 'opacity-0'
           }`}
           onPointerEnter={handleControlsEnter}
@@ -1760,6 +1810,38 @@ export function VideoPlayer({
                               {!subtitles.length && !subtitleLoading && (
                                 <p className="px-1 pt-1 text-[11px] text-white/55">
                                   Tidak ada track subtitle untuk judul ini.
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {settingsTab === 'server' && (
+                            <div className="flex flex-col gap-1">
+                              {sources.length > 0 ? (
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {sources.map((source) => {
+                                    const active = source.id === selectedSource
+                                    return (
+                                      <button
+                                        key={source.id}
+                                        type="button"
+                                        onClick={() => onSourceChange?.(source.id)}
+                                        aria-pressed={active}
+                                        className={`flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 text-xs font-semibold transition truncate ${
+                                          active
+                                            ? 'bg-accent text-white'
+                                            : 'bg-white/[0.06] text-white/70 hover:bg-white/10 hover:text-white'
+                                        }`}
+                                      >
+                                        {active && <Check className="h-3.5 w-3.5" />}
+                                        {source.label}
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                              ) : (
+                                <p className="text-xs text-white/55">
+                                  Tidak ada pilihan server untuk kualitas ini.
                                 </p>
                               )}
                             </div>

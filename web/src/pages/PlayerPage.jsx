@@ -107,7 +107,7 @@ export default function PlayerPage() {
 
   const [selectedQuality, setSelectedQuality] = useState('')
   const [selectedSource, setSelectedSource] = useState('')
-  const [selectedSubtitle, setSelectedSubtitle] = useState('')
+  const [selectedSubtitle, setSelectedSubtitle] = useState('id')
   const [subtitleTrack, setSubtitleTrack] = useState({ id: '', url: '' })
   const [subtitleLoading, setSubtitleLoading] = useState(false)
   const [subtitleError, setSubtitleError] = useState('')
@@ -203,7 +203,6 @@ export default function PlayerPage() {
   }, [currentSources, selectedSource])
 
   useEffect(() => {
-    setSelectedSubtitle('')
     setSubtitleTrack({ id: '', url: '' })
     setSubtitleError('')
     setEnded(false)
@@ -234,7 +233,15 @@ export default function PlayerPage() {
       return undefined
     }
     const caption = captions.find((item) => item.id === selectedSubtitle)
-    if (!caption) return undefined
+    if (!caption) {
+      // auto try to find Indonesian if none selected
+      const ind = captions.find((c) => /ind/i.test(c.language || ''))
+      if (ind && ind.id !== selectedSubtitle) {
+        setSelectedSubtitle(ind.id)
+        return undefined
+      }
+      return undefined
+    }
 
     const controller = new AbortController()
     let objectUrl = ''
@@ -407,6 +414,9 @@ export default function PlayerPage() {
             qualities={qualities.map((quality) => ({ id: quality.id, label: quality.label }))}
             selectedQuality={currentQuality?.id || ''}
             onQualityChange={changeQuality}
+            sources={currentSources}
+            selectedSource={currentSource?.id || ''}
+            onSourceChange={setSelectedSource}
             subtitles={subtitleOptions}
             selectedSubtitle={selectedSubtitle}
             onSubtitleChange={setSelectedSubtitle}
@@ -417,6 +427,7 @@ export default function PlayerPage() {
             onEnded={() => setEnded(true)}
             onNextSource={currentSources.length > 1 ? goToNextSource : undefined}
             onRetry={streamsResource.retry}
+            onServerError={currentSources.length > 1 ? goToNextSource : undefined}
             episodeNavigation={
               isSeries && (previousEpisode || nextEpisode)
                 ? {
@@ -461,7 +472,7 @@ export default function PlayerPage() {
             </div>
           )}
 
-          <div className="surface-card mt-4 p-4 sm:p-5">
+          <div className="surface-card mt-4 p-4 sm:p-5 hidden sm:block">
             <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -476,68 +487,28 @@ export default function PlayerPage() {
                 <p className="mt-3 line-clamp-2 text-[11px] text-textTertiary">
                   Sumber: {currentStream.source || 'Tidak diketahui'}
                 </p>
-                <p className="mt-1 max-w-2xl text-[11px] leading-relaxed text-textTertiary">
-                  Stream diputar melalui proxy aman. Jika pemutaran gagal, coba server atau
-                  kualitas lain; URL sumber mungkin sudah kedaluwarsa.
-                </p>
               </div>
 
               <div className="flex w-full flex-col gap-3 sm:max-w-xs">
-                <label className="text-[11px] font-medium text-textSecondary">
-                  Kualitas
-                  <select
-                    value={currentQuality?.id || ''}
-                    onChange={(event) => changeQuality(event.target.value)}
-                    className="input-dark mt-1 h-[40px] px-3 text-sm"
-                  >
-                    {qualities.map((quality) => (
-                      <option key={quality.id} value={quality.id}>
-                        {quality.label} • {quality.sources[0]?.stream.format || 'Video'}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {currentSources.length > 1 && (
-                  <label className="text-[11px] font-medium text-textSecondary">
-                    Server
-                    <select
-                      value={currentSource?.id || ''}
-                      onChange={(event) => setSelectedSource(event.target.value)}
-                      className="input-dark mt-1 h-[40px] px-3 text-sm"
-                    >
-                      {currentSources.map((source) => (
-                        <option key={source.id} value={source.id}>
-                          {source.label} • {source.stream.format}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                <label className="text-[11px] font-medium text-textSecondary">
-                  Subtitle
-                  <select
-                    value={selectedSubtitle}
-                    onChange={(event) => setSelectedSubtitle(event.target.value)}
-                    disabled={captions.length === 0}
-                    className="input-dark mt-1 h-[40px] px-3 text-sm disabled:opacity-50"
-                  >
-                    <option value="">Off</option>
-                    {captions.map((caption) => (
-                      <option key={caption.id} value={caption.id}>
-                        {caption.language}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {subtitleError && <p className="text-[11px] text-red-300">{subtitleError}</p>}
-                {captionsResource.error && (
-                  <p className="text-[11px] text-textTertiary">
-                    Track subtitle tidak dapat dimuat.
-                  </p>
-                )}
-                {captions.length === 0 && !captionsResource.loading && (
-                  <p className="text-[11px] text-textTertiary">Tidak ada track subtitle untuk judul ini.</p>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (navigator.share) {
+                      navigator
+                        .share({
+                          title: title,
+                          text: title,
+                          url: window.location.href,
+                        })
+                        .catch(() => {})
+                    } else {
+                      navigator.clipboard?.writeText(window.location.href).catch(() => {})
+                    }
+                  }}
+                  className="btn-secondary min-h-[40px] justify-center"
+                >
+                  Bagikan
+                </button>
               </div>
             </div>
 

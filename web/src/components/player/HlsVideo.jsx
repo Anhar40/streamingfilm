@@ -56,6 +56,7 @@ export function HlsVideo({ src, poster, className = '', onError, controls = true
       controls={controls}
       autoPlay={autoPlay}
       playsInline
+      webkit-playsinline="true"
       className={className}
       onError={() => onErrorRef.current?.('Sumber video tidak dapat diputar melalui proxy. Format atau akses mungkin dibatasi.')}
     />
