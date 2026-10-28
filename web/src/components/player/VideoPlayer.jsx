@@ -946,7 +946,7 @@ export function VideoPlayer({
         // Ignore teardown races in older browsers.
       }
     }
-  }, [src, reloadKey, syncProgressDom])
+  }, [src, reloadKey, syncProgressDom, onServerError])
 
   useEffect(() => {
     startedRef.current = false
@@ -1016,7 +1016,9 @@ export function VideoPlayer({
         document.head.appendChild(style)
       }
       style.textContent = styleContent
-    } catch {}
+    } catch {
+      // ignore
+    }
     return () => clearTimeout(timer)
   }, [subtitleTrackUrl, src])
 
@@ -1232,7 +1234,7 @@ export function VideoPlayer({
           ref={videoRef}
           poster={poster}
           playsInline
-          webkit-playsinline="true"
+          {...{ 'webkit-playsinline': 'true' }}
           preload="metadata"
           aria-label={title ? `Video ${title}` : 'Video'}
           className="absolute inset-0 h-full w-full bg-black object-contain"
