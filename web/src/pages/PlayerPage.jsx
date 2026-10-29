@@ -25,7 +25,6 @@ import { Skeleton } from '../components/common/Skeleton'
 
 function sourceRank(stream) {
   const source = stream.source || ''
-  // Tie-breaker: unsigned native CDN streams are less likely to expire.
   if (/native/i.test(source)) return 0
   if (/web\s*cdn/i.test(source)) return 1
   return 2
@@ -50,8 +49,6 @@ function buildQualities(streams) {
     .sort((a, b) => {
       const qualityDiff = b.qualityValue - a.qualityValue
       if (qualityDiff) return qualityDiff
-      // A very small file with a short duration is usually a trailer/sample.
-      // Prefer the source that carries the full-length video.
       const sizeDiff = Number(b.sizeMb || 0) - Number(a.sizeMb || 0)
       if (sizeDiff) return sizeDiff
       const rankDiff = sourceRank(a) - sourceRank(b)
@@ -160,9 +157,15 @@ export default function PlayerPage() {
   const captions = useMemo(() => captionsResource.data || [], [captionsResource.data])
   const seasons = useMemo(() => episodesResource.data || [], [episodesResource.data])
 
-  const currentQuality = qualities.find((quality) => quality.id === selectedQuality) || qualities[0]
+  const currentQuality = useMemo(
+    () => qualities.find((quality) => quality.id === selectedQuality) || qualities[0],
+    [qualities, selectedQuality],
+  )
   const currentSources = useMemo(() => currentQuality?.sources || [], [currentQuality])
-  const currentSource = currentSources.find((source) => source.id === selectedSource) || currentSources[0]
+  const currentSource = useMemo(
+    () => currentSources.find((source) => source.id === selectedSource) || currentSources[0],
+    [currentSources, selectedSource],
+  )
   const currentStream = currentSource?.stream || null
   const longestDuration = useMemo(
     () => Math.max(0, ...streams.map((stream) => Number(stream.durationSec) || 0)),
@@ -190,21 +193,33 @@ export default function PlayerPage() {
       if (selectedQuality) setSelectedQuality('')
       return
     }
-    if (!qualities.some((quality) => quality.id === selectedQuality)) {
+    if (selectedQuality) {
+      if (qualities.some((quality) => quality.id === selectedQuality)) {
+        return
+      }
+      const current = qualities.find((q) => q.label === currentQuality?.label)
+      if (current) {
+        setSelectedQuality(current.id)
+        return
+      }
       setSelectedQuality(qualities[0].id)
+      return
     }
-  }, [qualities, selectedQuality])
+    setSelectedQuality(qualities[0].id)
+  }, [qualities, selectedQuality, currentQuality?.label])
 
   useEffect(() => {
     if (!currentSources.length) return
-    if (!currentSources.some((source) => source.id === selectedSource)) {
-      setSelectedSource(currentSources[0].id)
+    if (selectedSource && currentSources.some((source) => source.id === selectedSource)) {
+      return
     }
+    setSelectedSource(currentSources[0].id)
   }, [currentSources, selectedSource])
 
   useEffect(() => {
     setSubtitleTrack({ id: '', url: '' })
     setSubtitleError('')
+    setSubtitleLoading(false)
     setEnded(false)
     lastSavedRef.current = 0
 
@@ -234,12 +249,14 @@ export default function PlayerPage() {
     }
     const caption = captions.find((item) => item.id === selectedSubtitle)
     if (!caption) {
-      // auto try to find Indonesian if none selected
       const ind = captions.find((c) => /ind/i.test(c.language || ''))
       if (ind && ind.id !== selectedSubtitle) {
         setSelectedSubtitle(ind.id)
         return undefined
       }
+      setSubtitleTrack({ id: '', url: '' })
+      setSubtitleLoading(false)
+      setSubtitleError('')
       return undefined
     }
 
@@ -259,7 +276,7 @@ export default function PlayerPage() {
       })
       .catch((error) => {
         if (!controller.signal.aborted) {
-          setSubtitleError(error.message)
+          setSubtitleError(error.message || 'Gagal memuat subtitle')
           setSubtitleTrack({ id: '', url: '' })
         }
       })
@@ -286,8 +303,6 @@ export default function PlayerPage() {
   const handleProgress = useCallback(
     (position, duration) => {
       if (!detail.data || !duration) return
-      // Never persist progress from a short trailer/sample source as if it were
-      // the full movie or episode.
       if (isShortSource) return
       if (lastSavedRef.current && Math.abs(position - lastSavedRef.current) < 5) return
       lastSavedRef.current = position
@@ -343,7 +358,7 @@ export default function PlayerPage() {
               {title}
             </h1>
             <p className="mt-0.5 text-[11px] text-textTertiary">
-              {isSeries ? `Season ${season} • Episode ${episode}` : 'Movie'}
+              {isSeries ? `Season ${season} Episode ${episode}` : 'Movie'}
               {detail.data?.release_date ? ` • ${detail.data.release_date.slice(0, 4)}` : ''}
             </p>
           </div>
@@ -408,7 +423,7 @@ export default function PlayerPage() {
             src={currentStream.url}
             poster={poster}
             title={title}
-            episodeLabel={isSeries ? `Season ${season} • Episode ${episode}` : ''}
+            episodeLabel={isSeries ? `Season ${season} Episode ${episode}` : ''}
             startTime={startTime}
             startKey={`${subjectId}-${season}-${episode}`}
             qualities={qualities.map((quality) => ({ id: quality.id, label: quality.label }))}
@@ -472,7 +487,7 @@ export default function PlayerPage() {
             </div>
           )}
 
-          <div className="surface-card mt-4 p-4 sm:p-5 hidden sm:block">
+          <div className="surface-card mt-4 hidden p-4 sm:block sm:p-5">
             <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">

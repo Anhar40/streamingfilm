@@ -169,7 +169,7 @@ function ControlButton({
       disabled={disabled}
       aria-label={shortcut ? `${label} (${shortcut})` : label}
       aria-pressed={active === undefined ? undefined : Boolean(active)}
-      className={`group/ctrl relative inline-flex h-10 w-10 flex-none items-center justify-center rounded-lg text-white transition-colors duration-150 hover:bg-white/10 focus-visible:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35 ${
+      className={`group/ctrl relative inline-flex h-10 w-10 flex-none items-center justify-center rounded-lg text-white transition-colors duration-150 hover:bg-white/10 focus-visible:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer ${
         active ? 'text-accent' : ''
       } ${className}`}
     >
@@ -428,10 +428,27 @@ export function VideoPlayer({
     }
   }, [])
 
+  /* ------------------------------------------------------------------ */
+  /* Helper & Fullscreen Functions (Dideklarasikan sebelum toggleFullscreen) */
+  /* ------------------------------------------------------------------ */
+  const scheduleHide = useCallback(() => {
+    clearTimeout(controlsTimerRef.current)
+    const video = videoRef.current
+    if (!video) return
+    if (video.paused || video.ended) return
+    if (status !== 'playing' && status !== 'buffering') return
+    if (isScrubbingRef.current || settingsOpen || hoverControlsRef.current || focusWithinRef.current) return
+    if (errorMessage) return
+    controlsTimerRef.current = setTimeout(() => setControlsVisible(false), CONTROLS_HIDE_MS)
+  }, [errorMessage, settingsOpen, status])
+
   const exitFullscreen = useCallback(async () => {
     try {
-      if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen()
-      else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen()
+      if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        await document.exitFullscreen()
+      } else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === 'function') {
+        await document.webkitExitFullscreen()
+      }
     } catch {
       // The browser controls fullscreen state; nothing else to do.
     }
@@ -441,23 +458,45 @@ export function VideoPlayer({
     const container = containerRef.current
     const video = videoRef.current
     if (!container) return
-    const element = document.fullscreenElement || document.webkitFullscreenElement
+
+    const fullscreenElement =
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.mozFullScreenElement ||
+      document.msFullscreenElement ||
+      video?.webkitDisplayingFullscreen
+
     try {
-      if (element) {
+      if (fullscreenElement) {
         await exitFullscreen()
+        setControlsVisible(true)
+        clearTimeout(controlsTimerRef.current)
+        scheduleHide()
       } else if (typeof container.requestFullscreen === 'function') {
         await container.requestFullscreen()
+        setControlsVisible(false)
+        clearTimeout(controlsTimerRef.current)
+        hoverControlsRef.current = false
+        focusWithinRef.current = false
       } else if (typeof container.webkitRequestFullscreen === 'function') {
-        container.webkitRequestFullscreen()
+        await container.webkitRequestFullscreen()
+        setControlsVisible(false)
+        clearTimeout(controlsTimerRef.current)
+        hoverControlsRef.current = false
+        focusWithinRef.current = false
       } else if (typeof video?.webkitEnterFullscreen === 'function') {
         video.webkitEnterFullscreen()
+        setControlsVisible(false)
+        clearTimeout(controlsTimerRef.current)
+        hoverControlsRef.current = false
+        focusWithinRef.current = false
       } else {
         setNotice('Fullscreen tidak didukung browser ini.')
       }
     } catch {
       setNotice('Fullscreen diblokir browser. Coba lagi dengan menekan tombol fullscreen.')
     }
-  }, [exitFullscreen])
+  }, [exitFullscreen, scheduleHide])
 
   const togglePip = useCallback(async () => {
     const video = videoRef.current
@@ -500,17 +539,6 @@ export function VideoPlayer({
     },
     [seekBy, showSkipCue],
   )
-
-  const scheduleHide = useCallback(() => {
-    clearTimeout(controlsTimerRef.current)
-    const video = videoRef.current
-    if (!video) return
-    if (video.paused || video.ended) return
-    if (status !== 'playing' && status !== 'buffering') return
-    if (isScrubbingRef.current || settingsOpen || hoverControlsRef.current || focusWithinRef.current) return
-    if (errorMessage) return
-    controlsTimerRef.current = setTimeout(() => setControlsVisible(false), CONTROLS_HIDE_MS)
-  }, [errorMessage, settingsOpen, status])
 
   const revealControls = useCallback(() => {
     setControlsVisible(true)
@@ -667,8 +695,6 @@ export function VideoPlayer({
       tap.lastAt = 0
       tap.x = 0
       tap.y = 0
-      // Ignore extra taps in the same burst (triple/quad taps) so a repeated
-      // double-tap can never over-skip or toggle playback by accident.
       suppressTapUntilRef.current = now + 360
       const rect = surfaceRef.current?.getBoundingClientRect()
       const ratio = rect && rect.width ? (event.clientX - rect.left) / rect.width : 0.5
@@ -699,10 +725,12 @@ export function VideoPlayer({
     setSettingsOpen(true)
     setControlsVisible(true)
     clearTimeout(controlsTimerRef.current)
+    hoverControlsRef.current = true
   }
 
   const closeSettings = () => {
     setSettingsOpen(false)
+    hoverControlsRef.current = false
     scheduleHide()
   }
 
@@ -812,7 +840,6 @@ export function VideoPlayer({
     if (!src || teardownRef.current) return
     const video = videoRef.current
     if (!video) return
-    // Try to auto switch server before showing error
     if (onServerError) {
       setShowSpinner(false)
       setNotice('Mencoba server lain...')
@@ -907,9 +934,7 @@ export function VideoPlayer({
             return
           }
           if (onServerError && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            fail(
-              'Stream tidak dapat dimuat melalui proxy. Mencoba server lain...',
-            )
+            fail('Stream tidak dapat dimuat melalui proxy. Mencoba server lain...')
             if (typeof setTimeout === 'function') {
               setTimeout(() => onServerError(), 600)
             } else {
@@ -995,7 +1020,6 @@ export function VideoPlayer({
     }
     apply()
     const timer = setTimeout(apply, 80)
-    // subtitle styling
     try {
       const styleId = 'mbox-subtitle-style'
       const styleContent = `
@@ -1042,6 +1066,12 @@ export function VideoPlayer({
   }, [status, scheduleHide])
 
   useEffect(() => {
+    if (!scrub && !isScrubbingRef.current) {
+      setHover(null)
+    }
+  }, [scrub])
+
+  useEffect(() => {
     if (!notice) return undefined
     noticeTimerRef.current = setTimeout(() => setNotice(''), 3200)
     return () => clearTimeout(noticeTimerRef.current)
@@ -1053,6 +1083,7 @@ export function VideoPlayer({
       if (settingsRef.current && !settingsRef.current.contains(event.target)) {
         suppressTapUntilRef.current = performance.now() + 400
         setSettingsOpen(false)
+        hoverControlsRef.current = false
         scheduleHide()
       }
     }
@@ -1263,7 +1294,6 @@ export function VideoPlayer({
               setStatus('ended')
               return
             }
-            // A source swap empties the element; do not report that as a pause.
             if (video.readyState === 0 && !video.currentSrc) return
             setStatus('paused')
           }}
@@ -1458,7 +1488,7 @@ export function VideoPlayer({
             }}
           >
             <div className="relative pb-1">
-              {(scrub || hover) && (
+              {(scrub || (hover && !isScrubbingRef.current)) && (
                 <div
                   className="pointer-events-none absolute bottom-full z-30 mb-1 -translate-x-1/2 rounded-md bg-black/90 px-2 py-1 text-[11px] font-semibold tabular-nums text-white shadow-lg ring-1 ring-white/10"
                   style={{ left: `${clamp((scrub || hover).ratio * 100, 6, 94)}%` }}
@@ -1647,7 +1677,13 @@ export function VideoPlayer({
                   <ControlButton
                     label="Pengaturan"
                     active={settingsOpen}
-                    onClick={() => (settingsOpen ? closeSettings() : openSettings(settingsTab))}
+                    onClick={() => {
+                      if (settingsOpen) {
+                        closeSettings()
+                      } else {
+                        openSettings(settingsTab)
+                      }
+                    }}
                   >
                     <Settings className="h-5 w-5" />
                   </ControlButton>
