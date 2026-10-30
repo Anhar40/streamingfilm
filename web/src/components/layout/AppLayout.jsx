@@ -7,6 +7,7 @@ import BottomNavigation from './BottomNavigation'
 const FOOTER_LINKS = [
   { to: '/movies', label: 'Movies' },
   { to: '/series', label: 'TV Series' },
+  { to: '/anime', label: 'Anime' },
   { to: '/football', label: 'Football' },
   { to: '/search', label: 'Search' },
 ]

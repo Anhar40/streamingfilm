@@ -3650,6 +3650,130 @@ async def football_leagues(request: Request, page: int = Query(1, ge=1, le=100))
         "public, max-age=3600, s-maxage=3600, stale-while-revalidate=600",
     )
 
+class AnimeKitaEngine:
+    _instance = None
+
+    def __init__(self):
+        self.base_url = "https://apps.animekita.org/api/v1.1.9"
+        self.client = httpx.Client(
+            timeout=httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0),
+            follow_redirects=True,
+            headers={
+                "user-agent": "Dart/3.1 (dart:io)",
+                "accept-encoding": "gzip",
+                "host": "apps.animekita.org",
+            },
+        )
+        self._genres = [
+            'action', 'adventure', 'comedy', 'demons', 'drama', 'ecchi', 'fantasy', 'game', 'harem', 'historical', 'horror', 'josei', 'magic', 'martial-arts', 'mecha', 'military', 'music', 'mystery', 'psychological', 'parody', 'police', 'romance', 'samurai', 'school', 'sci-fi', 'seinen', 'shoujo', 'shoujo-ai', 'shounen', 'slice-of-life', 'sports', 'space', 'super-power', 'supernatural', 'thriller', 'vampire', 'yaoi', 'yuri'
+        ]
+
+    @classmethod
+    def get_instance(cls) -> "AnimeKitaEngine":
+        if cls._instance is None:
+            cls._instance = AnimeKitaEngine()
+        return cls._instance
+
+    def close(self) -> None:
+        try:
+            self.client.close()
+        except Exception:
+            pass
+
+    def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> Any:
+        try:
+            resp = self.client.get(f"{self.base_url}/{path}", params=params)
+            resp.raise_for_status()
+            return resp.json()
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(status_code=exc.response.status_code, detail="AnimeKita upstream error")
+        except httpx.RequestError as exc:
+            raise HTTPException(status_code=503, detail=f"AnimeKita request failed: {exc}")
+
+    def new_uploads(self, page: str = "1") -> Any:
+        if page and not str(page).isdigit():
+            raise HTTPException(status_code=400, detail="Invalid page input")
+        return self._get("baruupload.php", {"page": page})
+
+    def movie_list(self) -> Any:
+        return self._get("movie.php")
+
+    def schedule(self) -> Any:
+        return self._get("jadwal.php")
+
+    def anime_list(self) -> Any:
+        return self._get("anime-list.php")
+
+    def genre(self, genre: str, page: str = "1") -> Any:
+        if genre not in self._genres:
+            raise HTTPException(status_code=400, detail=f"List available genres: {', '.join(self._genres)}")
+        if page and not str(page).isdigit():
+            raise HTTPException(status_code=400, detail="Invalid page input")
+        return self._get("genreseries.php", {"url": f"{genre}/", "page": page})
+
+    def search(self, query: str) -> Any:
+        if not query:
+            raise HTTPException(status_code=400, detail="Query is required")
+        return self._get("search.php", {"keyword": query})
+
+    def detail(self, url: str) -> Any:
+        if not url:
+            raise HTTPException(status_code=400, detail="Url is required")
+        return self._get("series.php", {"url": url})
+
+    def episode(self, url: str, reso: str = "720p") -> Any:
+        _reso = ['320p', '480p', '720p', '1080p', '4K']
+        if not url:
+            raise HTTPException(status_code=400, detail="Url is required")
+        if reso not in _reso:
+            raise HTTPException(status_code=400, detail=f"List available resolutions: {', '.join(_reso)}")
+        return self._get("chapter.php", {"url": url, "reso": reso})
+
+
+animekita_engine = AnimeKitaEngine.get_instance()
+
+
+@app.get("/anime/new")
+async def anime_new(page: str = Query("1")):
+    return animekita_engine.new_uploads(page)
+
+
+@app.get("/anime/movies")
+async def anime_movies():
+    return animekita_engine.movie_list()
+
+
+@app.get("/anime/schedule")
+async def anime_schedule():
+    return animekita_engine.schedule()
+
+
+@app.get("/anime/list")
+async def anime_list():
+    return animekita_engine.anime_list()
+
+
+@app.get("/anime/genre/{genre}")
+async def anime_genre(genre: str, page: str = Query("1")):
+    return animekita_engine.genre(genre, page)
+
+
+@app.get("/anime/search")
+async def anime_search(q: str = Query(None), keyword: str = Query(None), query: str = Query(None), s: str = Query(None)):
+    search_term = q or keyword or query or s or ""
+    return animekita_engine.search(search_term)
+
+
+@app.get("/anime/detail")
+async def anime_detail(url: str = Query(...)):
+    return animekita_engine.detail(url)
+
+
+@app.get("/anime/episode")
+async def anime_episode(url: str = Query(...), reso: str = Query("720p")):
+    return animekita_engine.episode(url, reso)
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("api:app", host="0.0.0.0", port=8000, reload=True)

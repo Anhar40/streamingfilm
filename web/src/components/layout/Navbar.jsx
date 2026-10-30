@@ -6,6 +6,7 @@ const NAV_ITEMS = [
   { to: '/', label: 'Home', end: true },
   { to: '/movies', label: 'Movies' },
   { to: '/series', label: 'Series' },
+  { to: '/anime', label: 'Anime' },
   { to: '/football', label: 'Football' },
 ]
 

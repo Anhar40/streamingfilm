@@ -14,6 +14,9 @@ const SeriesDetailPage = lazy(() => import('./pages/SeriesDetailPage'))
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'))
 const PlayerPage = lazy(() => import('./pages/PlayerPage'))
 const FootballPage = lazy(() => import('./pages/FootballPage'))
+const AnimePage = lazy(() => import('./pages/AnimePage'))
+const AnimeDetailPage = lazy(() => import('./pages/AnimeDetailPage'))
+const AnimeWatchPage = lazy(() => import('./pages/AnimeWatchPage'))
 
 function LazyRoute({ children, label = 'Memuat halaman...' }) {
   return (
@@ -92,6 +95,30 @@ export default function App() {
           element={
             <LazyRoute>
               <FootballPage />
+            </LazyRoute>
+          }
+        />
+        <Route
+          path="/anime"
+          element={
+            <LazyRoute>
+              <AnimePage />
+            </LazyRoute>
+          }
+        />
+        <Route
+          path="/anime/detail"
+          element={
+            <LazyRoute>
+              <AnimeDetailPage />
+            </LazyRoute>
+          }
+        />
+        <Route
+          path="/anime/watch"
+          element={
+            <LazyRoute label="Memuat pengalaman menonton...">
+              <AnimeWatchPage />
             </LazyRoute>
           }
         />

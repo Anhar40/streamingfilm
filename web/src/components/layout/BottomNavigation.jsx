@@ -1,12 +1,12 @@
 import { NavLink } from 'react-router-dom'
-import { Film, Home, Search, Tv, Volleyball } from 'lucide-react'
+import { Film, Home, Play, Tv, Volleyball } from 'lucide-react'
 
 const ITEMS = [
   { to: '/', label: 'Home', icon: Home, end: true },
   { to: '/movies', label: 'Movies', icon: Film },
   { to: '/series', label: 'Series', icon: Tv },
+  { to: '/anime', label: 'Anime', icon: Play },
   { to: '/football', label: 'Football', icon: Volleyball },
-  { to: '/search', label: 'Search', icon: Search },
 ]
 
 export function BottomNavigation() {
