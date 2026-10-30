@@ -2327,12 +2327,59 @@ class StreamProxy:
 
         async def body():
             try:
+                # Add timeout handling for the streaming
+                timeout_at = time.monotonic() + 60.0
+                
                 async for chunk in response.aiter_raw():
+                    # Check for timeout during streaming
+                    if time.monotonic() >= timeout_at:
+                        logger.warning(
+                            json.dumps(
+                                {
+                                    "event": "stream_timeout",
+                                    "token": entry.get("token", "unknown"),
+                                    "upstream_url": _final_url,
+                                }
+                            )
+                        )
+                        break
+                    
                     if chunk:
                         yield chunk
+            except asyncio.CancelledError:
+                logger.info(
+                    json.dumps(
+                        {
+                            "event": "client_disconnected",
+                            "token": entry.get("token", "unknown"),
+                            "upstream_url": _final_url,
+                        }
+                    )
+                )
+                raise
+            except Exception as exc:
+                logger.error(
+                    json.dumps(
+                        {
+                            "event": "stream_error",
+                            "token": entry.get("token", "unknown"),
+                            "upstream_url": _final_url,
+                            "error": str(exc),
+                        }
+                    )
+                )
+                raise
             finally:
-                await response.aclose()
-                semaphore.release()
+                # Always release semaphore, even if streaming was interrupted
+                try:
+                    semaphore.release()
+                except Exception:
+                    pass
+                # Close response to ensure resources are released
+                try:
+                    await response.aclose()
+                except Exception:
+                    pass
 
         return StreamingResponse(body(), status_code=response.status_code, headers=headers)
 
