@@ -3681,14 +3681,27 @@ class AnimeKitaEngine:
             pass
 
     def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> Any:
+        url = f"{self.base_url}/{path}"
         try:
-            resp = self.client.get(f"{self.base_url}/{path}", params=params)
-            resp.raise_for_status()
-            return resp.json()
-        except httpx.HTTPStatusError as exc:
-            raise HTTPException(status_code=exc.response.status_code, detail="AnimeKita upstream error")
-        except httpx.RequestError as exc:
-            raise HTTPException(status_code=503, detail=f"AnimeKita request failed: {exc}")
+            # Check if using curl_cffi Session (cr.Session) or httpx.Client
+            if hasattr(self.client, "request"): # curl_cffi / Session
+                resp = self.client.get(url, params=params, timeout=15)
+                resp.raise_for_status()
+                return resp.json()
+            else: # Fallback to httpx
+                resp = self.client.get(url, params=params)
+                resp.raise_for_status()
+                return resp.json()
+        except Exception as exc:
+            # Handle both httpx and curl_cffi exceptions
+            response = getattr(exc, 'response', None)
+            if response is not None:
+                # curl_cffi response has status_code, httpx response also has status_code
+                status_code = getattr(response, 'status_code', 502)
+            else:
+                status_code = 503
+            logger.error(f"AnimeKita Error [{path}]: {exc}")
+            raise HTTPException(status_code=status_code, detail="AnimeKita upstream error")
 
     def new_uploads(self, page: str = "1") -> Any:
         if page and not str(page).isdigit():
