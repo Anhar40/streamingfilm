@@ -7,6 +7,8 @@ export function HlsVideo({ src, poster, className = '', onError, controls = true
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
 
+  const retryRef = useRef(false)
+
   useEffect(() => {
     const video = videoRef.current
     if (!video || !src) return undefined
@@ -16,6 +18,36 @@ export function HlsVideo({ src, poster, className = '', onError, controls = true
 
     const fail = (message) => {
       onErrorRef.current?.(message)
+    }
+
+    const retryWithBackoff = async () => {
+      if (retryRef.current) return
+      retryRef.current = true
+      let attempt = 0
+      const maxAttempts = 3
+      while (attempt < maxAttempts) {
+        attempt++
+        const delay = Math.pow(2, attempt) * 1000
+        await new Promise((resolve) => setTimeout(resolve, delay))
+        if (!video || !src) break
+        // Reload the source to trigger re-connection
+        video.load()
+        await new Promise((resolve) => {
+          const handler = () => {
+            video.removeEventListener('loadeddata', handler)
+            resolve()
+          }
+          video.addEventListener('loadeddata', handler)
+          setTimeout(resolve, 5000) // safety timeout
+        })
+        if (video.readyState > 0) {
+          retryRef.current = false
+          video.play().catch(() => {})
+          return
+        }
+      }
+      retryRef.current = false
+      fail('Stream tidak dapat dimuat. Coba lagi atau pilih server lain.')
     }
 
     if (kind === 'hls') {
@@ -34,6 +66,13 @@ export function HlsVideo({ src, poster, className = '', onError, controls = true
             fail(message)
             hls.destroy()
           }
+        })
+        // Handle stalled and waiting states for slow networks
+        video.addEventListener('stalled', () => {
+          retryWithBackoff()
+        })
+        video.addEventListener('waiting', () => {
+          // Optional: could show a loading indicator but not fail immediately
         })
       } else {
         fail('Browser ini tidak mendukung pemutaran HLS.')

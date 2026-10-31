@@ -16,10 +16,24 @@ export function MatchPlayerModal({ match, onClose }) {
   })
   const [playerError, setPlayerError] = useState('')
   const [playerKey, setPlayerKey] = useState(0)
+  const [triedIds, setTriedIds] = useState([])
 
   const selected = streams.find((stream) => stream.id === selectedId) || null
   const kind = selected ? streamKind(selected.url) : ''
   const canPlay = selected ? selected.type !== 'drm' && (kind === 'hls' || kind === 'video') : false
+
+  const handlePlayerError = (message) => {
+    const untried = streams.find(
+      (s) => isPlayableStream(s) && s.type !== 'drm' && !triedIds.includes(s.id) && s.id !== selectedId
+    )
+    if (untried) {
+      setTriedIds((prev) => [...prev, selectedId])
+      setSelectedId(untried.id)
+    } else {
+      setPlayerError(message)
+      setTriedIds((prev) => [...prev, selectedId])
+    }
+  }
 
   useEffect(() => {
     const handler = (event) => {
@@ -79,7 +93,7 @@ export function MatchPlayerModal({ match, onClose }) {
               src={selected.url}
               className="aspect-video max-h-[58vh] w-full bg-black object-contain"
               autoPlay
-              onError={(message) => setPlayerError(message)}
+              onError={handlePlayerError}
             />
           ) : (
             <div className="flex aspect-video max-h-[58vh] w-full flex-col items-center justify-center gap-3 px-6 text-center">
@@ -134,6 +148,14 @@ export function MatchPlayerModal({ match, onClose }) {
                 Buka Stream
               </a>
             </div>
+          </div>
+        )}
+
+        {triedIds.length > 0 && (
+          <div className="flex items-center gap-2 border-t border-emerald-500/15 bg-emerald-950/30 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-emerald-200">
+              Mencoba server cadangan... ({triedIds.length} gagal)
+            </p>
           </div>
         )}
 

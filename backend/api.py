@@ -3712,7 +3712,7 @@ class AnimeKitaEngine:
                 "Accept": "application/json, text/plain, */*",
                 "Accept-Encoding": "gzip, deflate",
                 "Connection": "keep-alive",
-                "Host": "apps.animekita.org",
+                
             },
             verify=True,
         )
