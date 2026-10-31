@@ -3703,14 +3703,18 @@ class AnimeKitaEngine:
 
     def __init__(self):
         self.base_url = "https://apps.animekita.org/api/v1.1.9"
+        # Use httpx with settings that work better in serverless environments
         self.client = httpx.Client(
-            timeout=httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0),
+            timeout=httpx.Timeout(connect=15.0, read=30.0, write=15.0, pool=15.0),
             follow_redirects=True,
             headers={
-                "user-agent": "Dart/3.1 (dart:io)",
-                "accept-encoding": "gzip",
-                "host": "apps.animekita.org",
+                "User-Agent": "Dart/3.1 (dart:io)",
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Encoding": "gzip, deflate",
+                "Connection": "keep-alive",
+                "Host": "apps.animekita.org",
             },
+            verify=True,
         )
         self._genres = [
             'action', 'adventure', 'comedy', 'demons', 'drama', 'ecchi', 'fantasy', 'game', 'harem', 'historical', 'horror', 'josei', 'magic', 'martial-arts', 'mecha', 'military', 'music', 'mystery', 'psychological', 'parody', 'police', 'romance', 'samurai', 'school', 'sci-fi', 'seinen', 'shoujo', 'shoujo-ai', 'shounen', 'slice-of-life', 'sports', 'space', 'super-power', 'supernatural', 'thriller', 'vampire', 'yaoi', 'yuri'
@@ -3734,8 +3738,38 @@ class AnimeKitaEngine:
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPStatusError as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "animekita_upstream_error",
+                        "path": path,
+                        "status": exc.response.status_code,
+                        "reason": str(exc.response.reason_phrase),
+                    }
+                )
+            )
             raise HTTPException(status_code=exc.response.status_code, detail="AnimeKita upstream error")
+        except httpx.TimeoutException as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "animekita_timeout",
+                        "path": path,
+                        "error": str(exc),
+                    }
+                )
+            )
+            raise HTTPException(status_code=504, detail="AnimeKita request timeout")
         except httpx.RequestError as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "animekita_request_error",
+                        "path": path,
+                        "error": str(exc),
+                    }
+                )
+            )
             raise HTTPException(status_code=503, detail=f"AnimeKita request failed: {exc}")
 
     def new_uploads(self, page: str = "1") -> Any:
