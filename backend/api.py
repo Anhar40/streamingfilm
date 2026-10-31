@@ -3738,35 +3738,81 @@ class AnimeKitaEngine:
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code if exc.response is not None else None
             logger.error(
                 json.dumps(
                     {
-                        "event": "animekita_upstream_error",
+                        "event": "animekita_http_status_error",
                         "path": path,
-                        "status": exc.response.status_code,
-                        "reason": str(exc.response.reason_phrase),
+                        "status": status,
+                        "reason": exc.response.reason_phrase if exc.response is not None else None,
                     }
                 )
             )
-            raise HTTPException(status_code=exc.response.status_code, detail="AnimeKita upstream error")
+            if status == 403:
+                raise HTTPException(status_code=403, detail="AnimeKita upstream access denied")
+            elif status == 429:
+                raise HTTPException(status_code=429, detail="AnimeKita rate limited")
+            elif status and 500 <= status < 600:
+                raise HTTPException(status_code=502, detail="AnimeKita upstream server error")
+            else:
+                raise HTTPException(status_code=502, detail="AnimeKita upstream error")
         except httpx.TimeoutException as exc:
             logger.error(
                 json.dumps(
                     {
                         "event": "animekita_timeout",
                         "path": path,
-                        "error": str(exc),
+                        "exc_type": type(exc).__name__,
+                        "exc_msg": str(exc),
                     }
                 )
             )
             raise HTTPException(status_code=504, detail="AnimeKita request timeout")
+        except httpx.ConnectError as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "animekita_connect_error",
+                        "path": path,
+                        "exc_type": type(exc).__name__,
+                        "exc_msg": str(exc),
+                    }
+                )
+            )
+            raise HTTPException(status_code=503, detail="AnimeKita upstream unavailable")
+        except httpx.ReadTimeout as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "animekita_read_timeout",
+                        "path": path,
+                        "exc_type": type(exc).__name__,
+                        "exc_msg": str(exc),
+                    }
+                )
+            )
+            raise HTTPException(status_code=504, detail="AnimeKita request timeout")
+        except httpx.RemoteProtocolError as exc:
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "animekita_remote_protocol_error",
+                        "path": path,
+                        "exc_type": type(exc).__name__,
+                        "exc_msg": str(exc),
+                    }
+                )
+            )
+            raise HTTPException(status_code=502, detail="AnimeKita upstream error")
         except httpx.RequestError as exc:
             logger.error(
                 json.dumps(
                     {
                         "event": "animekita_request_error",
                         "path": path,
-                        "error": str(exc),
+                        "exc_type": type(exc).__name__,
+                        "exc_msg": str(exc),
                     }
                 )
             )
@@ -3817,7 +3863,23 @@ animekita_engine = AnimeKitaEngine.get_instance()
 
 @app.get("/anime/new")
 async def anime_new(page: str = Query("1")):
-    return animekita_engine.new_uploads(page)
+    try:
+        result = animekita_engine.new_uploads(page)
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            json.dumps(
+                {
+                    "event": "anime_route_exception",
+                    "route": "/anime/new",
+                    "exc_type": type(exc).__name__,
+                    "exc_msg": str(exc),
+                }
+            )
+        )
+        raise HTTPException(status_code=502, detail="AnimeKita upstream error")
 
 
 @app.get("/anime/movies")
