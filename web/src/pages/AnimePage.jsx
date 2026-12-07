@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Search } from 'lucide-react'
 import { useApi } from '../hooks/useApi'
@@ -53,6 +53,18 @@ export default function AnimePage() {
     description: 'Nonton anime terbaru, daftar anime, jadwal, dan film anime.',
     path: '/anime',
   })
+
+  // The search box used to fire a request on every keystroke. Debounce it so
+  // the upstream API is not hammered while the user is still typing.
+  useEffect(() => {
+    const trimmed = searchQuery.trim()
+    if (!trimmed) {
+      setSubmittedQuery('')
+      return undefined
+    }
+    const timer = setTimeout(() => setSubmittedQuery(trimmed), 400)
+    return () => clearTimeout(timer)
+  }, [searchQuery])
 
   const newResource = useApi(
     `anime-new:${page}`,
@@ -251,7 +263,8 @@ export default function AnimePage() {
         )
       }
       const rawList = listResource.data || {}
-      const data = Array.isArray(rawList?.data) ? rawList.data[0] : rawList
+      const firstData = Array.isArray(rawList?.data) ? rawList.data[0] : rawList
+      const data = firstData && typeof firstData === 'object' && !Array.isArray(firstData) ? firstData : {}
       const keys = Object.keys(data).filter((k) => Array.isArray(data[k]))
 
       return (
@@ -300,9 +313,7 @@ export default function AnimePage() {
           <input
             value={searchQuery}
             onChange={(event) => {
-              const value = event.target.value
-              setSearchQuery(value)
-              setSubmittedQuery(value)
+              setSearchQuery(event.target.value)
             }}
             type="search"
             placeholder="Cari anime..."
@@ -358,7 +369,7 @@ export default function AnimePage() {
                     ? rawSearch
                     : []
                 if (items.length === 0) {
-                  return <p className="text-sm text-textTertiary">Tidak ada hasil untuk "{submittedQuery}".</p>
+                  return <p className="text-sm text-textTertiary">Tidak ada hasil untuk &ldquo;{submittedQuery}&rdquo;.</p>
                 }
                 return (
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">

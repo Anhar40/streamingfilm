@@ -19,7 +19,10 @@ export default function AnimeDetailPage() {
 
   useSeo({
     title: detailResource.data?.judul ? `${detailResource.data.judul} - Anime` : 'Detail Anime - MovieBox',
-    description: detailResource.data?.sinopsis?.slice(0, 160) || 'Detail anime dan daftar episode',
+    description:
+      typeof detailResource.data?.sinopsis === 'string'
+        ? detailResource.data.sinopsis.slice(0, 160)
+        : 'Detail anime dan daftar episode',
     path: `/anime/detail`,
   })
 
@@ -50,7 +53,8 @@ export default function AnimeDetailPage() {
   }
 
   const raw = detailResource.data || {}
-  const data = Array.isArray(raw?.data) ? raw.data[0] : Array.isArray(raw) ? raw[0] : raw
+  const rawData = Array.isArray(raw?.data) ? raw.data[0] : Array.isArray(raw) ? raw[0] : raw
+  const data = rawData && typeof rawData === 'object' && !Array.isArray(rawData) ? rawData : {}
   const episodes = Array.isArray(data?.chapter) ? data.chapter : Array.isArray(data?.episode) ? data.episode : []
 
   return (

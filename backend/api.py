@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import functools
 import gzip
 import hashlib
 import hmac
@@ -93,6 +94,18 @@ def _env_int(name: str, default: int, minimum: int = 0, maximum: int | None = No
     if maximum is not None and value > maximum:
         value = maximum
     return value
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    """Parse an upstream field that may be a string, float or missing.
+
+    Upstream metadata is untrusted: a non-numeric ``size`` used to raise
+    ``ValueError`` and turn a whole stream list into a 502.
+    """
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -190,6 +203,7 @@ CACHE_TTL_PLAYBACK_EMPTY = _env_int("CACHE_TTL_PLAYBACK_EMPTY", 45, 5, 300)
 CACHE_TTL_FOOTBALL_LIVE = _env_int("CACHE_TTL_FOOTBALL_LIVE", 15, 5, 60)
 CACHE_TTL_FOOTBALL_UPCOMING = _env_int("CACHE_TTL_FOOTBALL_UPCOMING", 60, 5, 600)
 CACHE_TTL_FOOTBALL_LEAGUES = _env_int("CACHE_TTL_FOOTBALL_LEAGUES", 3600, 60, 86400)
+CACHE_TTL_FILTERS = _env_int("CACHE_TTL_FILTERS", 3600, 60, 86400)
 CACHE_MAX_ENTRIES = _env_int("CACHE_MAX_ENTRIES", 500, 50, 5000)
 
 STREAM_PROXY_TTL = _env_int("STREAM_PROXY_TTL", 6 * 60 * 60, 300, 86400)
@@ -233,8 +247,6 @@ def _get_upstream_semaphore() -> asyncio.Semaphore:
 
 async def _run_upstream(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """Run a blocking upstream call off-loop with a process-wide concurrency cap."""
-    import functools
-
     loop = asyncio.get_running_loop()
     async with _get_upstream_semaphore():
         return await loop.run_in_executor(
@@ -242,11 +254,58 @@ async def _run_upstream(fn: Any, *args: Any, **kwargs: Any) -> Any:
         )
 
 
+# AnimeKita uses its own blocking client and its own pool: a slow anime upstream
+# must never starve the MovieBox executor above.
+ANIME_MAX_CONCURRENCY = _env_int("ANIME_MAX_CONCURRENCY", 4, 1, 16)
+_anime_semaphore: Optional[asyncio.Semaphore] = None
+
+
+def _get_anime_semaphore() -> asyncio.Semaphore:
+    global _anime_semaphore
+    if _anime_semaphore is None:
+        _anime_semaphore = asyncio.Semaphore(ANIME_MAX_CONCURRENCY)
+    return _anime_semaphore
+
+
+async def _run_anime(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run the blocking AnimeKita call in a worker thread, never on the loop."""
+    async with _get_anime_semaphore():
+        return await asyncio.to_thread(functools.partial(fn, *args, **kwargs))
+
+
 def _shutdown_upstream_pool() -> None:
     global _upstream_pool
     if _upstream_pool is not None:
         _upstream_pool.shutdown(wait=False, cancel_futures=True)
         _upstream_pool = None
+
+
+# asyncio primitives and pooled sockets belong to the loop that created them.
+# Serverless runtimes may keep the imported module alive while giving every
+# invocation a brand new event loop, so cached state from a previous loop has to
+# be discarded before it is reused.
+_active_loop: Optional[Any] = None
+
+
+def _bind_loop() -> None:
+    global _active_loop, _upstream_semaphore, _anime_semaphore
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if _active_loop is loop:
+        return
+    _active_loop = loop
+    _upstream_semaphore = None
+    _anime_semaphore = None
+    for target in (response_cache, playback_resolver, stream_proxy):
+        reset = getattr(target, "reset_loop_state", None)
+        if reset is None:
+            continue
+        try:
+            reset()
+        except Exception:
+            pass
 
 
 @asynccontextmanager
@@ -259,6 +318,10 @@ async def lifespan(_app: FastAPI):
         pass
     try:
         football_engine.close()
+    except Exception:
+        pass
+    try:
+        animekita_engine.close()
     except Exception:
         pass
     try:
@@ -509,6 +572,10 @@ class ResponseCache:
                         self._locks.pop(lock_key, None)
         return lock
 
+    def reset_loop_state(self) -> None:
+        """Drop locks bound to a previous event loop (serverless reuse)."""
+        self._locks = {}
+
     async def get_or_load(self, key: str, ttl: int, loader: Any) -> Tuple[CacheEntry, bool]:
         entry = self.get(key)
         if entry is not None:
@@ -593,6 +660,7 @@ async def request_middleware(request: Request, call_next):
     started = time.perf_counter()
     request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
     path = request.url.path
+    _bind_loop()
 
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         return JSONResponse(
@@ -958,8 +1026,12 @@ class MovieBoxEngine:
                 headers={"X-Error-Code": "UPSTREAM_ERROR"},
             ) from exc
 
-    def search(self, query: str, page: int = 1, per_page: int = 20) -> List[Dict[str, Any]]:
-        payload = {"keyword": query, "page": page, "perPage": per_page}
+    def search_page(self, query: str, page: int = 1, per_page: int = 20) -> Dict[str, Any]:
+        # Upstream rejects perPage values above 20 with HTTP 400, so clamp here
+        # instead of surfacing a 502 for a perfectly reasonable request.
+        safe_page = max(1, int(page or 1))
+        safe_per_page = max(1, min(int(per_page or 20), 20))
+        payload = {"keyword": query, "page": safe_page, "perPage": safe_per_page}
         url = "/wefeed-mobile-bff/subject-api/search"
         data = self.api_request("POST", url, body_dict=payload).get("data", {})
         raw_items = data.get("items", []) or data.get("list", [])
@@ -978,7 +1050,25 @@ class MovieBoxEngine:
                 "detail_path": sub.get("detailPath"),
                 "language": sub.get("language")
             })
-        return results
+        pager = data.get("pager") if isinstance(data.get("pager"), dict) else {}
+        # Upstream sometimes returns a short page in the middle of the result set,
+        # so only trust pager.hasMore; totalCount is too erratic to use. Fall back
+        # to the page-length heuristic when the pager is missing.
+        if pager and "hasMore" in pager:
+            has_more = bool(pager.get("hasMore"))
+        else:
+            has_more = len(results) >= safe_per_page
+        if not results:
+            has_more = False
+        return {
+            "page": safe_page,
+            "per_page": safe_per_page,
+            "has_more": has_more,
+            "results": results,
+        }
+
+    def search(self, query: str, page: int = 1, per_page: int = 20) -> List[Dict[str, Any]]:
+        return self.search_page(query, page=page, per_page=per_page)["results"]
 
     def get_details(self, subject_id: str) -> Dict[str, Any]:
         url = f"/wefeed-mobile-bff/subject-api/get?subjectId={subject_id}"
@@ -1049,7 +1139,7 @@ class MovieBoxEngine:
             seen_urls.add(url)
             res_str = str(st.get("resolutions", "unknown"))
             quality_val = self._quality_value(res_str)
-            size_bytes = int(st.get("size") or 0)
+            size_bytes = _safe_int(st.get("size"))
             streams.append({
                 "source": f"Web CDN ({domain})",
                 "format": st.get("format", "MP4"),
@@ -1113,7 +1203,7 @@ class MovieBoxEngine:
             seen_urls.add(final_url)
             res_str = str(st.get("resolutions", ""))
             quality_val = self._quality_value(res_str)
-            size_bytes = int(st.get("size") or 0)
+            size_bytes = _safe_int(st.get("size"))
             streams.append({
                 "source": "Mobile Native CDN",
                 "format": "DASH" if (policy_url or ".mpd" in final_url) else st.get("format", "MP4"),
@@ -1683,6 +1773,9 @@ STREAM_PROXY_PATH = "/api/proxy/stream"
 STREAM_METADATA_TTL = CACHE_TTL_PLAYBACK
 STREAM_PROXY_REDIRECT_LIMIT = 4
 STREAM_PROXY_MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+# Abort a proxied body only when the upstream stops sending data for this long.
+# A total-duration cap would truncate long non-HLS playback mid-file.
+STREAM_PROXY_IDLE_TIMEOUT = _env_int("STREAM_PROXY_IDLE_TIMEOUT", 60, 10, 300)
 PROXY_TOKEN_PREFIX = "v1"
 PROXY_TOKEN_AAD = b"moviebox-stream-proxy-v1"
 MOVIEBOX_STREAM_SUFFIXES = (
@@ -1808,6 +1901,17 @@ class StreamProxy:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+
+    def reset_loop_state(self) -> None:
+        """Discard loop-bound state when the runtime hands us a new event loop.
+
+        The pooled ``httpx.AsyncClient`` and the per-token semaphores hold
+        references to the loop they were created on, so they cannot be reused
+        after a serverless re-invocation created a fresh loop.
+        """
+        self._client = None
+        self._refresh_locks.clear()
+        self._token_semaphores.clear()
 
     def _reverse_key(self, url: str, headers: Dict[str, str]) -> Tuple[str, Tuple[Tuple[str, str], ...]]:
         return url, tuple(sorted(headers.items()))
@@ -2253,6 +2357,7 @@ class StreamProxy:
         headers: Dict[str, str] = {}
         for name in (
             "accept-ranges",
+            "content-encoding",
             "content-length",
             "content-range",
             "content-type",
@@ -2295,6 +2400,10 @@ class StreamProxy:
             await response.aclose()
             semaphore.release()
             return Response(status_code=416, headers=headers)
+
+        # Logs must stay free of upstream URLs (they can carry signed tokens),
+        # so diagnostics use the host only.
+        upstream_host = (urlsplit(_final_url).hostname or "").lower()
         if response.status_code not in {200, 206}:
             status = response.status_code
             await response.aclose()
@@ -2326,24 +2435,30 @@ class StreamProxy:
             return Response(status_code=response.status_code, headers=headers)
 
         async def body():
+            iterator = response.aiter_raw()
             try:
-                # Add timeout handling for the streaming
-                timeout_at = time.monotonic() + 60.0
-                
-                async for chunk in response.aiter_raw():
-                    # Check for timeout during streaming
-                    if time.monotonic() >= timeout_at:
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(
+                            iterator.__anext__(),
+                            timeout=STREAM_PROXY_IDLE_TIMEOUT,
+                        )
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError:
+                        # The upstream went silent mid-stream: stop instead of
+                        # holding the connection (and the semaphore) forever.
                         logger.warning(
                             json.dumps(
                                 {
-                                    "event": "stream_timeout",
+                                    "event": "stream_idle_timeout",
                                     "token": entry.get("token", "unknown"),
-                                    "upstream_url": _final_url,
+                                    "upstream_host": upstream_host,
+                                    "idle_seconds": STREAM_PROXY_IDLE_TIMEOUT,
                                 }
                             )
                         )
                         break
-                    
                     if chunk:
                         yield chunk
             except asyncio.CancelledError:
@@ -2352,7 +2467,7 @@ class StreamProxy:
                         {
                             "event": "client_disconnected",
                             "token": entry.get("token", "unknown"),
-                            "upstream_url": _final_url,
+                            "upstream_host": upstream_host,
                         }
                     )
                 )
@@ -2363,8 +2478,8 @@ class StreamProxy:
                         {
                             "event": "stream_error",
                             "token": entry.get("token", "unknown"),
-                            "upstream_url": _final_url,
-                            "error": str(exc),
+                            "upstream_host": upstream_host,
+                            "error": type(exc).__name__,
                         }
                     )
                 )
@@ -2383,7 +2498,13 @@ class StreamProxy:
 
         return StreamingResponse(body(), status_code=response.status_code, headers=headers)
 
-    def _rewrite_uri(self, raw_uri: str, manifest_entry: Dict[str, Any], manifest_url: str) -> str:
+    def _rewrite_uri(
+        self,
+        raw_uri: str,
+        manifest_entry: Dict[str, Any],
+        manifest_url: str,
+        forced_kind: Optional[str] = None,
+    ) -> str:
         value = raw_uri.strip()
         parts = urlsplit(value)
         if parts.scheme and parts.scheme not in {"http", "https"}:
@@ -2399,7 +2520,9 @@ class StreamProxy:
             if len(manifest_entry["allowed_hosts"]) >= 64:
                 return raw_uri
             manifest_entry["allowed_hosts"].add(host)
-        kind = _classify_stream_url(resolved)
+        # Variant playlists and alternate renditions are HLS even when the
+        # provider omits a .m3u8 suffix, which the URL alone cannot detect.
+        kind = forced_kind or _classify_stream_url(resolved)
         try:
             token = self.create_source(
                 resolved,
@@ -2417,6 +2540,7 @@ class StreamProxy:
     def _rewrite_manifest(self, text: str, entry: Dict[str, Any], manifest_url: str) -> str:
         output: List[str] = []
         uri_pattern = re.compile(r'URI="([^"]+)"')
+        next_is_playlist = False
 
         for line in text.splitlines():
             stripped = line.strip()
@@ -2425,13 +2549,27 @@ class StreamProxy:
                 continue
             if stripped.startswith("#"):
                 if 'URI="' in line:
+                    # #EXT-X-MEDIA URIs point at alternate renditions (audio,
+                    # subtitles) which are always nested playlists.
+                    tag_kind = "hls" if stripped.startswith("#EXT-X-MEDIA") else None
                     line = uri_pattern.sub(
-                        lambda match: f'URI="{self._rewrite_uri(match.group(1), entry, manifest_url)}"',
+                        lambda match: (
+                            f'URI="{self._rewrite_uri(match.group(1), entry, manifest_url, tag_kind)}"'
+                        ),
                         line,
                     )
+                next_is_playlist = stripped.startswith("#EXT-X-STREAM-INF")
                 output.append(line)
                 continue
-            output.append(self._rewrite_uri(stripped, entry, manifest_url))
+            output.append(
+                self._rewrite_uri(
+                    stripped,
+                    entry,
+                    manifest_url,
+                    "hls" if next_is_playlist else None,
+                )
+            )
+            next_is_playlist = False
         return "\n".join(output) + "\n"
 
     async def manifest_response(self, entry: Dict[str, Any]) -> Response:
@@ -2601,6 +2739,10 @@ class PlaybackResolver:
 
     def stats(self) -> Dict[str, int]:
         return {"entries": len(self._cache)}
+
+    def reset_loop_state(self) -> None:
+        """Drop per-key locks created on a previous event loop."""
+        self._locks = {}
 
 
 stream_proxy = StreamProxy()
@@ -3188,7 +3330,13 @@ def web_ui():
 SUBJECT_ID_RE = re.compile(r"^\d{1,25}$")
 DETAIL_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,119}$")
 SORT_RE = re.compile(r"^[A-Za-z_]{1,32}$")
+GENRE_RE = re.compile(r"^[A-Za-z0-9 &'().-]{1,40}$")
 APP_STARTED = time.monotonic()
+
+CATALOG_CHANNELS: Dict[str, int] = {"movies": 1, "series": 2}
+CATALOG_GENRE_CACHE_TTL = CACHE_TTL_FILTERS
+_catalog_genre_cache: Dict[int, Tuple[float, List[Dict[str, str]]]] = {}
+_catalog_genre_lock = threading.Lock()
 
 
 def _validate_subject_id(subject_id: str) -> str:
@@ -3226,11 +3374,42 @@ def _validate_sort(sort: str) -> str:
     return sort
 
 
+def _normalize_genre(raw: Optional[str]) -> Optional[str]:
+    if raw is None:
+        return None
+    cleaned = str(raw).strip()
+    if not cleaned or cleaned.upper() == "ALL":
+        return None
+    if not GENRE_RE.match(cleaned):
+        raise HTTPException(
+            status_code=422,
+            detail="genre tidak valid.",
+            headers={"X-Error-Code": "INVALID_INPUT"},
+        )
+    return cleaned
+
+
+def _channel_for_catalog(name: str) -> int:
+    channel = CATALOG_CHANNELS.get(str(name or "").lower())
+    if channel is None:
+        raise HTTPException(
+            status_code=422,
+            detail="channel tidak valid.",
+            headers={"X-Error-Code": "INVALID_INPUT"},
+        )
+    return channel
+
+
 def _search_suggest_sync(query: str) -> List[Dict[str, Any]]:
     url = f"{API_BASE}/subject/search-suggest"
     headers = {"User-Agent": WEB_USER_AGENT, "Referer": "https://moviebox.ph/"}
     try:
         resp = engine.session.post(url, headers=headers, json={"keyword": query, "perPage": 10}, timeout=15)
+        if resp.status_code != 200:
+            logger.warning(
+                json.dumps({"event": "suggest_upstream_status", "status": resp.status_code})
+            )
+            return []
         raw = resp.json().get("data", {}).get("items", [])
     except Exception as exc:
         logger.warning(
@@ -3250,14 +3429,99 @@ def _search_suggest_sync(query: str) -> List[Dict[str, Any]]:
     return suggestions
 
 
-def _catalog_sync(tab_id: int, page: int, per_page: int, sort: str) -> Dict[str, Any]:
+def _fetch_catalog_filter_options(channel_id: int) -> List[Dict[str, str]]:
+    url = f"{API_BASE}/filter"
+    resp = engine.session.get(
+        url,
+        params={"channelId": channel_id},
+        headers={"User-Agent": WEB_USER_AGENT, "Referer": "https://moviebox.ph/"},
+        timeout=20,
+    )
+    if resp.status_code != 200:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Filter options upstream returned HTTP {resp.status_code}",
+            headers={"X-Error-Code": "UPSTREAM_ERROR"},
+        )
+    data = (resp.json().get("data") or {}).get("filterItemsData") or {}
+    genres: List[Dict[str, str]] = []
+    seen: set[str] = set()
+    for group in data.get("typeList") or []:
+        if not isinstance(group, dict):
+            continue
+        for item in group.get("items") or []:
+            if not isinstance(item, dict) or item.get("filterType") != "genre":
+                continue
+            for val in item.get("filterVals") or []:
+                if not isinstance(val, dict):
+                    continue
+                gid = str(val.get("id") or "").strip()
+                name = str(val.get("name") or gid).strip()
+                if not gid or gid.upper() == "ALL" or gid.lower() in seen:
+                    continue
+                seen.add(gid.lower())
+                genres.append({"id": gid, "name": name or gid})
+            break
+    return genres
+
+
+def _get_catalog_filter_options(channel_id: int, force_refresh: bool = False) -> List[Dict[str, str]]:
+    now = time.time()
+    if not force_refresh:
+        with _catalog_genre_lock:
+            cached = _catalog_genre_cache.get(channel_id)
+            if cached and now - cached[0] < CATALOG_GENRE_CACHE_TTL:
+                return list(cached[1])
+    options = _fetch_catalog_filter_options(channel_id)
+    with _catalog_genre_lock:
+        _catalog_genre_cache[channel_id] = (now, list(options))
+    return options
+
+
+def _resolve_catalog_genre(channel_id: int, genre: Optional[str]) -> Optional[str]:
+    cleaned = _normalize_genre(genre)
+    if not cleaned:
+        return None
+    try:
+        options = _get_catalog_filter_options(channel_id)
+    except Exception as exc:
+        if isinstance(exc, HTTPException):
+            logger.warning(
+                json.dumps({"event": "catalog_filters_failed", "channel_id": channel_id, "code": exc.status_code})
+            )
+        else:
+            logger.warning(
+                json.dumps({"event": "catalog_filters_failed", "channel_id": channel_id, "error": type(exc).__name__})
+            )
+        # Upstream option list is advisory; allow a safe-looking genre rather than breaking the page.
+        return cleaned
+
+    for item in options:
+        if cleaned.lower() == item["id"].lower() or cleaned.lower() == item["name"].lower():
+            return item["id"]
+    raise HTTPException(
+        status_code=422,
+        detail="genre tidak valid.",
+        headers={"X-Error-Code": "INVALID_INPUT"},
+    )
+
+
+def _catalog_sync(
+    channel_id: int,
+    page: int,
+    per_page: int,
+    sort: str,
+    genre: Optional[str] = None,
+) -> Dict[str, Any]:
     url = f"{API_BASE}/subject/filter"
-    payload = {
-        "tabId": tab_id,
-        "filter": {"sort": sort, "genre": "ALL", "country": "ALL", "year": "ALL", "language": "ALL"},
+    payload: Dict[str, Any] = {
+        "channelId": channel_id,
         "page": page,
         "perPage": per_page,
+        "sort": sort,
     }
+    if genre:
+        payload["genre"] = genre
     resp = engine.session.post(
         url,
         headers={"User-Agent": WEB_USER_AGENT, "Referer": "https://moviebox.ph/"},
@@ -3272,10 +3536,20 @@ def _catalog_sync(tab_id: int, page: int, per_page: int, sort: str) -> Dict[str,
         )
     data = resp.json().get("data", {})
     raw = data.get("items") or data.get("subjects") or []
+    pager = data.get("pager") if isinstance(data.get("pager"), dict) else {}
+    total_raw = pager.get("totalCount")
+    try:
+        total = int(total_raw) if total_raw is not None else len(raw)
+    except (TypeError, ValueError):
+        total = len(raw)
+    # Upstream returns 1_000_000 as a sentinel for "many"; don't surface it as a real count.
+    total_known = total if 0 <= total < 100000 else 0
+    has_more = bool(pager.get("hasMore")) if "hasMore" in pager else len(raw) >= per_page
     return {
         "page": page,
         "per_page": per_page,
-        "total": data.get("pager", {}).get("totalCount") or len(raw),
+        "total": total_known,
+        "has_more": has_more,
         "items": [
             {
                 "title": s.get("title"),
@@ -3284,6 +3558,7 @@ def _catalog_sync(tab_id: int, page: int, per_page: int, sort: str) -> Dict[str,
                 "cover": s.get("cover", {}).get("url") if isinstance(s.get("cover"), dict) else None,
                 "rating": s.get("imdbRatingValue"),
                 "year": s.get("releaseDate", "")[:4] if s.get("releaseDate") else None,
+                "genre": s.get("genre") or "",
             }
             for s in raw
             if isinstance(s, dict)
@@ -3348,14 +3623,22 @@ async def search(
     request: Request,
     q: str = Query(..., min_length=1, max_length=200),
     page: int = Query(1, ge=1, le=500),
-    per_page: int = Query(20, ge=1, le=100),
+    # The engine clamps to the upstream limit (20); accept a wider range here so
+    # a caller asking for more gets a smaller page instead of an upstream 400.
+    per_page: int = Query(20, ge=1, le=50),
 ):
     query = q.strip()
     cache_key = f"search:{query.lower()}:{page}:{per_page}"
 
     async def loader() -> Dict[str, Any]:
-        results = await _run_upstream(engine.search, query, page=page, per_page=per_page)
-        return {"query": query, "page": page, "results": results}
+        data = await _run_upstream(engine.search_page, query, page=page, per_page=per_page)
+        return {
+            "query": query,
+            "page": data.get("page", page),
+            "per_page": data.get("per_page", per_page),
+            "has_more": bool(data.get("has_more")),
+            "results": data.get("results", []),
+        }
 
     return await _cached_json(
         request,
@@ -3563,21 +3846,46 @@ async def get_captions(
     }
 
 
+@app.get("/filters")
+async def get_filters(
+    request: Request,
+    channel: str = Query("movies"),
+):
+    channel_id = _channel_for_catalog(channel)
+
+    async def loader() -> Dict[str, Any]:
+        options = await _run_upstream(_get_catalog_filter_options, channel_id)
+        return {"channel": channel.lower(), "genres": options}
+
+    return await _cached_json(
+        request,
+        f"filters:{channel_id}",
+        CACHE_TTL_FILTERS,
+        loader,
+        "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400",
+    )
+
+
 @app.get("/movies")
 async def get_movies(
     request: Request,
     page: int = Query(1, ge=1, le=500),
     per_page: int = Query(24, ge=1, le=100),
     sort: str = "RECOMMEND",
+    genre: Optional[str] = Query(None, max_length=40),
 ):
     sort = _validate_sort(sort)
+    genre_name = _normalize_genre(genre)
+    channel_id = CATALOG_CHANNELS["movies"]
 
     async def loader() -> Dict[str, Any]:
-        return await _run_upstream(_catalog_sync, 2, page, per_page, sort)
+        resolved_genre = await _run_upstream(_resolve_catalog_genre, channel_id, genre_name)
+        return await _run_upstream(_catalog_sync, channel_id, page, per_page, sort, resolved_genre)
 
+    cache_genre = (genre_name or "ALL").lower()
     return await _cached_json(
         request,
-        f"movies:{page}:{per_page}:{sort}",
+        f"movies:{page}:{per_page}:{sort}:{cache_genre}",
         CACHE_TTL_CATALOG,
         loader,
         "public, max-age=300, s-maxage=300, stale-while-revalidate=900",
@@ -3590,15 +3898,20 @@ async def get_tv_series(
     page: int = Query(1, ge=1, le=500),
     per_page: int = Query(24, ge=1, le=100),
     sort: str = "RECOMMEND",
+    genre: Optional[str] = Query(None, max_length=40),
 ):
     sort = _validate_sort(sort)
+    genre_name = _normalize_genre(genre)
+    channel_id = CATALOG_CHANNELS["series"]
 
     async def loader() -> Dict[str, Any]:
-        return await _run_upstream(_catalog_sync, 5, page, per_page, sort)
+        resolved_genre = await _run_upstream(_resolve_catalog_genre, channel_id, genre_name)
+        return await _run_upstream(_catalog_sync, channel_id, page, per_page, sort, resolved_genre)
 
+    cache_genre = (genre_name or "ALL").lower()
     return await _cached_json(
         request,
-        f"tv-series:{page}:{per_page}:{sort}",
+        f"tv-series:{page}:{per_page}:{sort}:{cache_genre}",
         CACHE_TTL_CATALOG,
         loader,
         "public, max-age=300, s-maxage=300, stale-while-revalidate=900",
@@ -3736,7 +4049,21 @@ class AnimeKitaEngine:
         try:
             resp = self.client.get(f"{self.base_url}/{path}", params=params)
             resp.raise_for_status()
-            return resp.json()
+            try:
+                return resp.json()
+            except ValueError:
+                # A WAF block or challenge page can be served as HTTP 200 HTML.
+                logger.error(
+                    json.dumps(
+                        {
+                            "event": "animekita_invalid_json",
+                            "path": path,
+                            "status": resp.status_code,
+                            "content_type": resp.headers.get("content-type"),
+                        }
+                    )
+                )
+                raise HTTPException(status_code=502, detail="AnimeKita upstream returned an invalid response")
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code if exc.response is not None else None
             logger.error(
@@ -3864,8 +4191,7 @@ animekita_engine = AnimeKitaEngine.get_instance()
 @app.get("/anime/new")
 async def anime_new(page: str = Query("1")):
     try:
-        result = animekita_engine.new_uploads(page)
-        return result
+        return await _run_anime(animekita_engine.new_uploads, page)
     except HTTPException:
         raise
     except Exception as exc:
@@ -3884,38 +4210,56 @@ async def anime_new(page: str = Query("1")):
 
 @app.get("/anime/movies")
 async def anime_movies():
-    return animekita_engine.movie_list()
+    return await _run_anime(animekita_engine.movie_list)
 
 
 @app.get("/anime/schedule")
 async def anime_schedule():
-    return animekita_engine.schedule()
+    return await _run_anime(animekita_engine.schedule)
 
 
 @app.get("/anime/list")
 async def anime_list():
-    return animekita_engine.anime_list()
+    return await _run_anime(animekita_engine.anime_list)
 
 
 @app.get("/anime/genre/{genre}")
 async def anime_genre(genre: str, page: str = Query("1")):
-    return animekita_engine.genre(genre, page)
+    return await _run_anime(animekita_engine.genre, genre, page)
 
 
 @app.get("/anime/search")
 async def anime_search(q: str = Query(None), keyword: str = Query(None), query: str = Query(None), s: str = Query(None)):
     search_term = q or keyword or query or s or ""
-    return animekita_engine.search(search_term)
+    return await _run_anime(animekita_engine.search, search_term)
 
 
 @app.get("/anime/detail")
 async def anime_detail(url: str = Query(...)):
-    return animekita_engine.detail(url)
+    return await _run_anime(animekita_engine.detail, url)
 
 
 @app.get("/anime/episode")
 async def anime_episode(url: str = Query(...), reso: str = Query("720p")):
-    return animekita_engine.episode(url, reso)
+    return await _run_anime(animekita_engine.episode, url, reso)
+
+
+def _enable_head_for_get_routes(application: FastAPI) -> None:
+    """Answer HEAD for every GET route.
+
+    Starlette does not add HEAD implicitly (unlike Flask), so monitors, CDNs and
+    `curl -I` used to receive 405 on otherwise cacheable endpoints. HEAD reuses
+    the GET handler; the server drops the body and keeps the headers.
+    """
+    from fastapi.routing import APIRoute
+
+    for route in application.router.routes:
+        methods = getattr(route, "methods", None)
+        if isinstance(route, APIRoute) and methods and "GET" in methods:
+            methods.add("HEAD")
+
+
+_enable_head_for_get_routes(app)
 
 
 if __name__ == "__main__":

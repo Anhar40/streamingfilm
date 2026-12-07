@@ -148,7 +148,7 @@ export function normalizeFootballStream(server = {}, index = 0) {
 }
 
 export function streamKind(url = '') {
-  const clean = url.split('?')[0].toLowerCase()
+  const clean = String(url || '').split('?')[0].toLowerCase()
   if (HLS_EXTENSIONS.some((ext) => clean.endsWith(ext))) return 'hls'
   if (VIDEO_EXTENSIONS.some((ext) => clean.endsWith(ext))) return 'video'
   if (clean.endsWith('.mpd')) return 'dash'

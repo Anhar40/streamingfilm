@@ -8,10 +8,12 @@ import PageHeader from '../components/common/PageHeader'
 import { MovieGrid } from '../components/movie/MovieCard'
 import { PosterRowSkeleton } from '../components/common/Skeleton'
 import { EmptyState, ErrorState } from '../components/common/States'
+import Pagination from '../components/common/Pagination'
 
 export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const urlQuery = (searchParams.get('q') || '').trim()
+  const page = Math.max(1, Number(searchParams.get('page')) || 1)
   const [input, setInput] = useState(urlQuery)
   const [suggestions, setSuggestions] = useState([])
   const [suggestLoading, setSuggestLoading] = useState(false)
@@ -21,8 +23,8 @@ export default function SearchPage() {
 
   const { data, loading, error, retry } = useApi(
     'search',
-    ({ signal } = {}) => searchTitles(urlQuery, { signal }),
-    [urlQuery],
+    ({ signal } = {}) => searchTitles(urlQuery, { page, signal }),
+    [urlQuery, page],
     { enabled: Boolean(urlQuery), staleTime: 2 * 60 * 1000 },
   )
 
@@ -39,6 +41,10 @@ export default function SearchPage() {
   useEffect(() => {
     setInput(urlQuery)
   }, [urlQuery])
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' })
+  }, [page, urlQuery])
 
   // Update the URL (and therefore the results request) only after the user stops typing.
   useEffect(() => {
@@ -119,7 +125,15 @@ export default function SearchPage() {
     setSearchParams({}, { replace: true })
   }
 
+  const changePage = (nextPage) => {
+    if (nextPage === page) return
+    const params = new URLSearchParams({ q: urlQuery })
+    if (nextPage > 1) params.set('page', String(nextPage))
+    setSearchParams(params)
+  }
+
   const results = data?.results || []
+  const hasMore = Boolean(data?.hasMore)
 
   return (
     <div>
@@ -205,10 +219,23 @@ export default function SearchPage() {
       ) : error ? (
         <ErrorState message={error.message} onRetry={retry} />
       ) : results.length === 0 ? (
-        <EmptyState
-          title="Tidak ada hasil"
-          message={`Tidak ditemukan film atau serial untuk "${urlQuery}".`}
-        />
+        <>
+          <EmptyState
+            title="Tidak ada hasil"
+            message={
+              page > 1
+                ? `Tidak ada hasil di halaman ${page} untuk "${urlQuery}". Hasil mungkin sudah habis.`
+                : `Tidak ditemukan film atau serial untuk "${urlQuery}".`
+            }
+          />
+          {page > 1 && (
+            <div className="mt-5 flex justify-center">
+              <button type="button" onClick={() => changePage(1)} className="btn-primary">
+                Ke halaman 1
+              </button>
+            </div>
+          )}
+        </>
       ) : (
         <>
           <div className="mb-5 flex items-end justify-between gap-3">
@@ -218,9 +245,19 @@ export default function SearchPage() {
                 {data.query || urlQuery}
               </p>
             </div>
-            <span className="text-xs text-textTertiary">{results.length} hasil</span>
+            <span className="text-right text-xs text-textTertiary">
+              Halaman {page} · {results.length} hasil di halaman ini
+            </span>
           </div>
           <MovieGrid items={results} />
+          <Pagination
+            page={page}
+            hasPrev={page > 1}
+            hasNext={hasMore}
+            onChange={changePage}
+            loading={loading}
+            unit="hasil"
+          />
         </>
       )}
     </div>

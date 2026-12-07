@@ -6,6 +6,7 @@ import { useSeo } from '../../hooks/useSeo'
 import { absoluteUrl, breadcrumbJsonLd } from '../../utils/seo'
 import PageHeader from '../common/PageHeader'
 import { MovieGrid } from './MovieCard'
+import GenreFilter from './GenreFilter'
 import { PosterRowSkeleton } from '../common/Skeleton'
 import { EmptyState, ErrorState } from '../common/States'
 import Pagination from '../common/Pagination'
@@ -14,6 +15,7 @@ export function CatalogPage({
   title,
   subtitle,
   loader,
+  filtersLoader,
   cacheKey,
   emptyTitle,
   emptyMessage,
@@ -23,17 +25,40 @@ export function CatalogPage({
 }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const page = Math.max(1, Number(searchParams.get('page')) || 1)
+  const genreParam = (searchParams.get('genre') || '').trim()
+  const sort = (searchParams.get('sort') || 'RECOMMEND').trim() || 'RECOMMEND'
+
+  const { data: filtersData, loading: filtersLoading, error: filtersError } = useApi(
+    filtersLoader ? `${cacheKey}:filters` : '',
+    ({ signal } = {}) => filtersLoader({ signal }),
+    [cacheKey],
+    { enabled: Boolean(filtersLoader), staleTime: 24 * 60 * 60 * 1000 },
+  )
+
+  const genres = Array.isArray(filtersData?.genres) ? filtersData.genres : []
+  const activeGenre =
+    genres.find((item) => item.id.toLowerCase() === genreParam.toLowerCase())?.id || genreParam
+
   const { data, loading, error, retry } = useApi(
     cacheKey,
-    ({ signal } = {}) => loader({ page, signal }),
-    [page],
+    ({ signal } = {}) => loader({ page, genre: activeGenre || undefined, sort, signal }),
+    [page, activeGenre, sort],
     { staleTime: 5 * 60 * 1000 },
   )
 
+  const pageSuffix = page > 1 ? ` — Halaman ${page}` : ''
+  const genreSuffix = activeGenre ? ` — Genre ${activeGenre}` : ''
+  const seoPageTitle = `${seoTitle}${genreSuffix}${pageSuffix}`
+  const seoQuery = new URLSearchParams()
+  if (activeGenre) seoQuery.set('genre', activeGenre)
+  if (page > 1) seoQuery.set('page', String(page))
+  const seoQueryString = seoQuery.toString()
+  const canonicalPath = seoQueryString ? `${seoPath}?${seoQueryString}` : seoPath
+
   useSeo({
-    title: page > 1 ? `${seoTitle} — Halaman ${page}` : seoTitle,
-    description: seoDescription,
-    path: page > 1 ? `${seoPath}?page=${page}` : seoPath,
+    title: seoPageTitle,
+    description: activeGenre ? `${seoDescription} Filter genre: ${activeGenre}.` : seoDescription,
+    path: canonicalPath,
     type: 'website',
     jsonLd: [
       breadcrumbJsonLd([
@@ -45,33 +70,65 @@ export function CatalogPage({
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' })
-  }, [page])
+  }, [page, activeGenre])
+
+  const updateParams = (next) => {
+    const params = new URLSearchParams()
+    if (next.genre) params.set('genre', next.genre)
+    if (next.page && next.page > 1) params.set('page', String(next.page))
+    setSearchParams(params)
+  }
 
   const changePage = (nextPage) => {
     if (nextPage === page) return
-    setSearchParams(nextPage > 1 ? { page: String(nextPage) } : {})
+    updateParams({ genre: activeGenre, page: nextPage })
   }
+
+  const changeGenre = (nextGenre) => {
+    const normalized = nextGenre || ''
+    if (normalized.toLowerCase() === activeGenre.toLowerCase()) return
+    updateParams({ genre: normalized, page: 1 })
+  }
+
+  const totalKnown = Number(data?.total) > 0 ? Number(data.total) : 0
+  const totalPages = totalKnown > 0 ? Math.max(1, Math.ceil(totalKnown / (data?.perPage || 24))) : undefined
+  const hasNext = Boolean(data?.hasMore) || (totalKnown > 0 && page < totalPages)
 
   return (
     <div>
       <PageHeader
-        title={title}
+        title={activeGenre ? `${title}: ${activeGenre}` : title}
         subtitle={subtitle}
         actions={
           data && (
             <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.045] px-3.5 py-2 text-xs font-medium text-textSecondary">
               <Grid2X2 className="h-3.5 w-3.5 text-accent" />
-              {data.total.toLocaleString()} judul
+              {totalKnown > 0 ? `${totalKnown.toLocaleString()} judul` : `Halaman ${page}`}
             </span>
           )
         }
       />
 
+      {filtersLoader && (
+        <GenreFilter
+          genres={genres}
+          active={activeGenre}
+          onChange={changeGenre}
+          loading={filtersLoading && !filtersData && !filtersError}
+        />
+      )}
+
       {data && !loading && data.items.length > 0 && (
         <div className="mb-5 flex items-center justify-between gap-3">
           <p className="text-xs text-textTertiary">
             Menampilkan halaman <span className="font-semibold text-white">{data.page}</span>
-            {data.total > 0 ? ` dari ${Math.max(1, Math.ceil(data.total / data.perPage))}` : ''}
+            {totalPages ? ` dari ${totalPages}` : ''}
+            {activeGenre ? (
+              <>
+                {' '}
+                untuk genre <span className="font-semibold text-white">{activeGenre}</span>
+              </>
+            ) : null}
           </p>
           <span className="hidden text-xs text-textTertiary sm:block">
             Pilih poster untuk melihat detail
@@ -84,15 +141,23 @@ export function CatalogPage({
       ) : error ? (
         <ErrorState message={error.message} onRetry={retry} />
       ) : !data || data.items.length === 0 ? (
-        <EmptyState title={emptyTitle} message={emptyMessage} />
+        <EmptyState
+          title={activeGenre ? `Tidak ada hasil untuk "${activeGenre}"` : emptyTitle}
+          message={
+            activeGenre
+              ? 'Coba genre lain atau hapus filter untuk melihat semua judul.'
+              : emptyMessage
+          }
+        />
       ) : (
         <>
           <MovieGrid items={data.items} />
           <Pagination
             page={data.page}
-            total={data.total}
+            totalPages={totalPages}
+            total={totalKnown}
             hasPrev={data.page > 1}
-            hasNext={data.page * data.perPage < data.total || data.items.length >= data.perPage}
+            hasNext={hasNext}
             onChange={changePage}
             loading={loading}
             unit="judul"

@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react'
 import Hls from 'hls.js'
 import { streamKind } from '../../utils/normalize'
 
+const WATCHDOG_MS = 20000
+
 export function HlsVideo({ src, poster, className = '', onError, controls = true, autoPlay = false }) {
   const videoRef = useRef(null)
   const onErrorRef = useRef(onError)
@@ -15,40 +17,98 @@ export function HlsVideo({ src, poster, className = '', onError, controls = true
 
     const kind = streamKind(src)
     let hls
+    let cancelled = false
+    let watchdogTimer = null
+    const cleanups = []
+
+    retryRef.current = false
+
+    // Every listener is tracked so a src change / unmount never leaves a
+    // dangling handler pointing at a dead element.
+    const addListener = (target, event, handler, options) => {
+      target.addEventListener(event, handler, options)
+      cleanups.push(() => target.removeEventListener(event, handler, options))
+    }
 
     const fail = (message) => {
+      if (cancelled) return
       onErrorRef.current?.(message)
     }
 
+    // With hls.js the media element stays attached to the instance; calling
+    // video.load() would detach it and break playback. Resume the loader
+    // instead.
+    const reloadSource = () => {
+      if (cancelled) return
+      if (hls) {
+        hls.startLoad()
+        return
+      }
+      video.load()
+    }
+
     const retryWithBackoff = async () => {
-      if (retryRef.current) return
+      if (cancelled || retryRef.current) return
       retryRef.current = true
-      let attempt = 0
       const maxAttempts = 3
-      while (attempt < maxAttempts) {
-        attempt++
-        const delay = Math.pow(2, attempt) * 1000
-        await new Promise((resolve) => setTimeout(resolve, delay))
-        if (!video || !src) break
-        // Reload the source to trigger re-connection
-        video.load()
-        await new Promise((resolve) => {
-          const handler = () => {
-            video.removeEventListener('loadeddata', handler)
-            resolve()
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, Math.pow(2, attempt) * 1000))
+        if (cancelled) return
+        if (video.readyState >= 3 && !video.paused) {
+          retryRef.current = false
+          return
+        }
+
+        reloadSource()
+
+        const recovered = await new Promise((resolve) => {
+          let settled = false
+          const finish = (ok) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            video.removeEventListener('loadeddata', onLoadedData)
+            resolve(ok)
           }
-          video.addEventListener('loadeddata', handler)
-          setTimeout(resolve, 5000) // safety timeout
+          const onLoadedData = () => finish(true)
+          const timer = setTimeout(() => finish(video.readyState >= 2), 5000)
+          video.addEventListener('loadeddata', onLoadedData)
         })
-        if (video.readyState > 0) {
+        if (cancelled) return
+
+        if (recovered) {
           retryRef.current = false
           video.play().catch(() => {})
           return
         }
       }
+
       retryRef.current = false
       fail('Stream tidak dapat dimuat. Coba lagi atau pilih server lain.')
     }
+
+    const clearWatchdog = () => {
+      if (watchdogTimer) {
+        clearTimeout(watchdogTimer)
+        watchdogTimer = null
+      }
+    }
+
+    // A short buffering pause is normal; only treat a long stall as an error.
+    const armWatchdog = () => {
+      if (cancelled || retryRef.current || watchdogTimer) return
+      watchdogTimer = setTimeout(() => {
+        watchdogTimer = null
+        if (!cancelled && !video.paused && video.readyState < 3) retryWithBackoff()
+      }, WATCHDOG_MS)
+    }
+
+    addListener(video, 'stalled', armWatchdog)
+    addListener(video, 'waiting', armWatchdog)
+    addListener(video, 'playing', clearWatchdog)
+    addListener(video, 'canplay', clearWatchdog)
+    addListener(video, 'timeupdate', clearWatchdog)
 
     if (kind === 'hls') {
       if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -58,21 +118,14 @@ export function HlsVideo({ src, poster, className = '', onError, controls = true
         hls.loadSource(src)
         hls.attachMedia(video)
         hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (data.fatal) {
-            const message =
-              data.type === Hls.ErrorTypes.NETWORK_ERROR
-                ? 'Stream tidak dapat dimuat melalui proxy. Coba lagi atau pilih server lain.'
-                : 'Stream gagal diputar oleh browser.'
-            fail(message)
-            hls.destroy()
-          }
-        })
-        // Handle stalled and waiting states for slow networks
-        video.addEventListener('stalled', () => {
-          retryWithBackoff()
-        })
-        video.addEventListener('waiting', () => {
-          // Optional: could show a loading indicator but not fail immediately
+          if (!data.fatal) return
+          const message =
+            data.type === Hls.ErrorTypes.NETWORK_ERROR
+              ? 'Stream tidak dapat dimuat melalui proxy. Coba lagi atau pilih server lain.'
+              : 'Stream gagal diputar oleh browser.'
+          fail(message)
+          hls.destroy()
+          hls = null
         })
       } else {
         fail('Browser ini tidak mendukung pemutaran HLS.')
@@ -82,6 +135,10 @@ export function HlsVideo({ src, poster, className = '', onError, controls = true
     }
 
     return () => {
+      cancelled = true
+      retryRef.current = false
+      clearWatchdog()
+      cleanups.forEach((remove) => remove())
       if (hls) hls.destroy()
       video.removeAttribute('src')
       video.load()

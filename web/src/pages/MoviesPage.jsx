@@ -1,5 +1,5 @@
 import CatalogPage from '../components/movie/CatalogPage'
-import { getMovies } from '../services/movieService'
+import { getMovieFilters, getMovies } from '../services/movieService'
 
 export default function MoviesPage() {
   return (
@@ -7,6 +7,7 @@ export default function MoviesPage() {
       title="Movies"
       subtitle="Katalog film"
       loader={getMovies}
+      filtersLoader={getMovieFilters}
       cacheKey="movies"
       emptyTitle="Tidak ada film"
       emptyMessage="Katalog film belum tersedia saat ini."

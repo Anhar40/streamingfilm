@@ -1,5 +1,5 @@
 import CatalogPage from '../components/movie/CatalogPage'
-import { getSeries } from '../services/seriesService'
+import { getSeries, getSeriesFilters } from '../services/seriesService'
 
 export default function SeriesPage() {
   return (
@@ -7,6 +7,7 @@ export default function SeriesPage() {
       title="TV Series"
       subtitle="Katalog serial TV"
       loader={getSeries}
+      filtersLoader={getSeriesFilters}
       cacheKey="series"
       emptyTitle="Tidak ada serial"
       emptyMessage="Katalog serial belum tersedia saat ini."

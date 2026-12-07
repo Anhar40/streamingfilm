@@ -6,18 +6,29 @@ export async function getHome({ signal } = {}) {
   return normalizeHome(data)
 }
 
-export async function getMovies({ page = 1, perPage = 24, sort = 'RECOMMEND', signal } = {}) {
+export async function getMovies({ page = 1, perPage = 24, sort = 'RECOMMEND', genre, signal } = {}) {
   const data = await apiRequest('/movies', {
-    params: { page, per_page: perPage, sort },
+    params: { page, per_page: perPage, sort, genre: genre || undefined },
     signal,
   })
   return {
     page: Number(data?.page) || page,
     perPage: Number(data?.per_page) || perPage,
     total: Number(data?.total) || 0,
+    hasMore: Boolean(data?.has_more),
     items: (Array.isArray(data?.items) ? data.items : [])
       .map((item) => ({ ...normalizeSubject(item), type: 'movie' }))
       .filter((item) => item.id),
+  }
+}
+
+export async function getMovieFilters({ signal } = {}) {
+  const data = await apiRequest('/filters', { params: { channel: 'movies' }, signal })
+  const genres = Array.isArray(data?.genres) ? data.genres : []
+  return {
+    genres: genres
+      .map((g) => ({ id: String(g?.id || ''), name: String(g?.name || g?.id || '') }))
+      .filter((g) => g.id && g.name),
   }
 }
 
@@ -29,6 +40,8 @@ export async function searchTitles(query, { page = 1, perPage = 20, signal } = {
   return {
     query: data?.query || query,
     page: Number(data?.page) || page,
+    perPage: Number(data?.per_page) || perPage,
+    hasMore: Boolean(data?.has_more),
     results: (Array.isArray(data?.results) ? data.results : [])
       .map(normalizeSearchResult)
       .filter((item) => item.id),

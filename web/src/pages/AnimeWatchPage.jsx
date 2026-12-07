@@ -28,8 +28,18 @@ export default function AnimeWatchPage() {
   })
 
   const raw = episodeResource.data || {}
-  const data = Array.isArray(raw?.data) ? raw.data[0] : Array.isArray(raw) ? raw : raw
-  const sources = Array.isArray(data) ? data : Array.isArray(data?.stream) ? data.stream : Array.isArray(data?.sources) ? data.sources : Array.isArray(data?.links) ? data.links : []
+  const rawData = Array.isArray(raw?.data) ? raw.data[0] : raw
+  const data = rawData && typeof rawData === 'object' && !Array.isArray(rawData) ? rawData : {}
+  const sourceList = Array.isArray(rawData)
+    ? rawData
+    : Array.isArray(data.stream)
+      ? data.stream
+      : Array.isArray(data.sources)
+        ? data.sources
+        : Array.isArray(data.links)
+          ? data.links
+          : []
+  const sources = sourceList.filter((source) => source && typeof source === 'object')
   const streamUrl = sources[0]?.url || sources[0]?.link || sources[0]?.file || data.url || data.stream_url || data.play_url || ''
 
   const qualities = sources.map((s, idx) => ({
