@@ -47,10 +47,10 @@ export function Navbar() {
               <Clapperboard className="h-[18px] w-[18px]" strokeWidth={2.4} />
             </span>
             <span className="text-[19px] font-black tracking-[-0.045em] text-white sm:text-xl">
-              Movie<span className="text-accent">Box</span>
+              Nontonin <span className="text-accent">Aja</span>
             </span>
             <span className="hidden rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.16em] text-textTertiary lg:inline">
-              
+              Nonton Tanpa Ribet
             </span>
           </Link>
 

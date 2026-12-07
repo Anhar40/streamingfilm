@@ -1,7 +1,8 @@
-const SITE_NAME = 'MovieBox'
-const DEFAULT_TITLE = 'MovieBox — Streaming Film, Serial, dan Sepak Bola Live'
+const SITE_NAME = 'Nontonin Aja'
+const SITE_URL = 'https://nontonin-one.vercel.app'
+const DEFAULT_TITLE = 'Nontonin Aja — Nonton Film, Serial TV, Anime & Bola Live'
 const DEFAULT_DESCRIPTION =
-  'Tonton film, serial TV, dan pertandingan sepak bola pilihan di MovieBox. Katalog lengkap, pemutar cepat, subtitle, dan kualitas hingga 1080p.'
+  'Nontonin Aja adalah tempat nonton film, serial TV, anime, dan pertandingan sepak bola live. Katalog lengkap, pemutar cepat, subtitle, dan kualitas hingga 1080p.'
 const DEFAULT_IMAGE_PATH = '/og-image.png'
 const DEFAULT_ROBOTS = 'index, follow, max-image-preview:large'
 
@@ -12,8 +13,8 @@ function configuredOrigin() {
 
 /** Public origin used for canonical, Open Graph and structured data URLs. */
 export function siteOrigin() {
-  if (typeof window === 'undefined') return configuredOrigin()
-  return configuredOrigin() || window.location.origin
+  if (typeof window === 'undefined') return configuredOrigin() || SITE_URL
+  return configuredOrigin() || window.location.origin || SITE_URL
 }
 
 export function absoluteUrl(path = '/') {
@@ -59,7 +60,7 @@ function upsertLink(rel, href) {
 }
 
 function upsertJsonLd(jsonLd) {
-  const id = 'moviebox-jsonld'
+  const id = 'nontonin-jsonld'
   const existing = document.getElementById(id)
   if (!jsonLd) {
     existing?.remove()
@@ -123,8 +124,10 @@ export function websiteJsonLd(origin) {
     '@id': `${origin}/#website`,
     url: `${origin}/`,
     name: SITE_NAME,
+    alternateName: ['NontoninAja', 'Nontonin Aja'],
     description: DEFAULT_DESCRIPTION,
     inLanguage: 'id-ID',
+    publisher: { '@id': `${origin}/#organization` },
     potentialAction: {
       '@type': 'SearchAction',
       target: {
@@ -133,6 +136,46 @@ export function websiteJsonLd(origin) {
       },
       'query-input': 'required name=search_term_string',
     },
+  }
+}
+
+export function organizationJsonLd(origin) {
+  return {
+    '@type': 'Organization',
+    '@id': `${origin}/#organization`,
+    name: SITE_NAME,
+    alternateName: 'NontoninAja',
+    url: `${origin}/`,
+    logo: {
+      '@type': 'ImageObject',
+      url: `${origin}/og-image.png`,
+    },
+    description: DEFAULT_DESCRIPTION,
+  }
+}
+
+/** ItemList markup for catalog pages, so crawlers see the listed titles. */
+export function itemListJsonLd({ name, url, items = [] }) {
+  const elements = items
+    .filter((item) => item?.id && item?.title)
+    .slice(0, 48)
+    .map((item, index) => ({
+      '@type': 'ListItem',
+      position: index + 1,
+      item: {
+        '@type': item.type === 'series' ? 'TVSeries' : 'Movie',
+        name: item.title,
+        url: absoluteUrl(`/${item.type === 'series' ? 'series' : 'movie'}/${item.id}`),
+        ...(item.cover ? { image: item.cover } : {}),
+      },
+    }))
+
+  return {
+    '@type': 'ItemList',
+    name,
+    url,
+    numberOfItems: elements.length,
+    itemListElement: elements,
   }
 }
 
@@ -162,4 +205,4 @@ export function titleJsonLd({ kind, title, description, cover, releaseDate, genr
   return data
 }
 
-export { DEFAULT_DESCRIPTION, DEFAULT_TITLE, SITE_NAME }
+export { DEFAULT_DESCRIPTION, DEFAULT_TITLE, SITE_NAME, SITE_URL }

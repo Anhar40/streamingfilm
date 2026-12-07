@@ -50,13 +50,13 @@ export function AppLayout() {
             <div>
               <div className="flex items-center gap-2 text-sm font-semibold text-white">
                 <span className="flex h-6 w-6 items-center justify-center rounded-md bg-accent text-[11px] font-black">
-                  M
+                  N
                 </span>
-                MovieBox
+                Nontonin Aja
               </div>
               <p className="mt-2 max-w-md text-xs leading-relaxed text-textTertiary">
                 Streaming film, serial, dan pertandingan pilihan. Data katalog dan jadwal
-                ditampilkan langsung dari .
+                ditampilkan langsung dari sumber resminya.
               </p>
             </div>
             <div className="flex flex-col gap-3 sm:items-end">
@@ -72,7 +72,7 @@ export function AppLayout() {
                 ))}
               </nav>
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-textTertiary">
-                <span>MovieBox </span>
+                <span>Nontonin Aja</span>
                 <span className="h-1 w-1 rounded-full bg-white/20" />
                 <span>Secure playback</span>
                 <span className="hidden items-center gap-1 sm:flex">

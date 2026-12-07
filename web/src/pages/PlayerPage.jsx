@@ -333,7 +333,7 @@ export default function PlayerPage() {
 
   useSeo({
     title: `Nonton ${title}${isSeries ? ` Season ${season} Episode ${episode}` : ''}`,
-    description: `Putar ${title}${isSeries ? ` season ${season} episode ${episode}` : ''} di MovieBox dengan pilihan kualitas, server, dan subtitle.`,
+    description: `Putar ${title}${isSeries ? ` season ${season} episode ${episode}` : ''} di Nontonin Aja dengan pilihan kualitas, server, dan subtitle.`,
     path: detailHref,
     type: isSeries ? 'video.tv_show' : 'video.movie',
     image: poster ? absoluteUrl(poster) : undefined,

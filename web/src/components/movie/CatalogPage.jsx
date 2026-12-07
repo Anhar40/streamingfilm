@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { Grid2X2 } from 'lucide-react'
 import { useApi } from '../../hooks/useApi'
 import { useSeo } from '../../hooks/useSeo'
-import { absoluteUrl, breadcrumbJsonLd } from '../../utils/seo'
+import { absoluteUrl, breadcrumbJsonLd, itemListJsonLd } from '../../utils/seo'
 import PageHeader from '../common/PageHeader'
 import { MovieGrid } from './MovieCard'
 import GenreFilter from './GenreFilter'
@@ -55,6 +55,15 @@ export function CatalogPage({
   const seoQueryString = seoQuery.toString()
   const canonicalPath = seoQueryString ? `${seoPath}?${seoQueryString}` : seoPath
 
+  const sequenceJsonLd =
+    data?.items?.length > 0
+      ? itemListJsonLd({
+          name: seoPageTitle,
+          url: absoluteUrl(canonicalPath),
+          items: data.items,
+        })
+      : null
+
   useSeo({
     title: seoPageTitle,
     description: activeGenre ? `${seoDescription} Filter genre: ${activeGenre}.` : seoDescription,
@@ -65,7 +74,8 @@ export function CatalogPage({
         { name: 'Home', url: absoluteUrl('/') },
         { name: seoTitle, url: absoluteUrl(seoPath) },
       ]),
-    ],
+      sequenceJsonLd,
+    ].filter(Boolean),
   })
 
   useEffect(() => {

@@ -5,7 +5,7 @@ import { useSeo } from '../hooks/useSeo'
 export default function NotFoundPage() {
   useSeo({
     title: 'Halaman Tidak Ditemukan (404)',
-    description: 'Halaman yang kamu cari tidak tersedia di MovieBox. Kembali ke beranda untuk melanjutkan menonton.',
+    description: 'Halaman yang kamu cari tidak tersedia di Nontonin Aja. Kembali ke beranda untuk melanjutkan menonton.',
     path: '/404',
     robots: 'noindex, follow',
     type: 'website',

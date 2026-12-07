@@ -7,7 +7,7 @@ export function PageHeader({ title, subtitle, actions }) {
       />
       <div className="relative flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="max-w-3xl">
-          <span className="eyebrow">MovieBox Collection</span>
+          <span className="eyebrow">Nontonin Aja Collection</span>
           <h1 className="mt-3 text-3xl font-black tracking-[-0.045em] text-white sm:text-4xl lg:text-5xl">
             {title}
           </h1>

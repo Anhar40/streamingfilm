@@ -18,12 +18,13 @@ export default function AnimeDetailPage() {
   )
 
   useSeo({
-    title: detailResource.data?.judul ? `${detailResource.data.judul} - Anime` : 'Detail Anime - MovieBox',
+    title: detailResource.data?.judul ? `${detailResource.data.judul} - Anime` : 'Detail Anime',
     description:
       typeof detailResource.data?.sinopsis === 'string'
         ? detailResource.data.sinopsis.slice(0, 160)
-        : 'Detail anime dan daftar episode',
-    path: `/anime/detail`,
+        : 'Detail anime dan daftar episode di Nontonin Aja.',
+    path: '/anime/detail',
+    robots: 'noindex, follow',
   })
 
   if (detailResource.loading && !detailResource.data) {

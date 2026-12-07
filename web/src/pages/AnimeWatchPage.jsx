@@ -21,8 +21,8 @@ export default function AnimeWatchPage() {
   )
 
   useSeo({
-    title: 'Nonton Anime - MovieBox',
-    description: 'Putar episode anime',
+    title: 'Nonton Anime',
+    description: 'Putar episode anime di Nontonin Aja.',
     path: '/anime/watch',
     robots: 'noindex, follow',
   })
@@ -97,7 +97,7 @@ export default function AnimeWatchPage() {
               if (navigator.share) {
                 navigator.share({
                   title: episodeInfo.title,
-                  text: `Nonton ${episodeInfo.title} Episode ${episodeInfo.episode} di MovieBox`,
+                  text: `Nonton ${episodeInfo.title} Episode ${episodeInfo.episode} di Nontonin Aja`,
                   url: shareUrl,
                 })
               } else {

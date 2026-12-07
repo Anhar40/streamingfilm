@@ -1,7 +1,7 @@
 /**
  * Image URL helpers.
  *
- * The MovieBox image CDN serves the original upload for every URL, which can be
+ * The image CDN serves the original upload for every URL, which can be
  * 2-12 MP per poster (one observed poster was 8100x12000 / 7.4 MB). The CDN is
  * Aliyun OSS backed and supports on-the-fly transforms through the
  * `x-oss-process` query parameter, verified against both pbcdn hosts:

@@ -31,8 +31,8 @@ export default function SearchPage() {
   useSeo({
     title: urlQuery ? `Hasil Pencarian "${urlQuery}"` : 'Cari Film dan Serial',
     description: urlQuery
-      ? `Hasil pencarian film dan serial untuk "${urlQuery}" di katalog MovieBox.`
-      : 'Cari film dan serial di katalog MovieBox dengan saran pencarian real-time.',
+      ? `Hasil pencarian film dan serial untuk "${urlQuery}" di katalog Nontonin Aja.`
+      : 'Cari film dan serial di katalog Nontonin Aja dengan saran pencarian real-time.',
     path: '/search',
     robots: 'noindex, follow',
     type: 'website',
@@ -139,7 +139,7 @@ export default function SearchPage() {
     <div>
       <PageHeader
         title="Search"
-        subtitle="Temukan film dan serial dari katalog MovieBox, dengan saran pencarian real-time."
+        subtitle="Temukan film dan serial dari katalog Nontonin Aja, dengan saran pencarian real-time."
       />
 
       <form onSubmit={submit} className="surface-card relative z-20 mb-8 overflow-visible p-3 sm:mb-10 sm:p-4">

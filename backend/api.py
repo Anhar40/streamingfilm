@@ -30,6 +30,7 @@ from fastapi.responses import (
     FileResponse,
     HTMLResponse,
     JSONResponse,
+    PlainTextResponse,
     Response,
     StreamingResponse,
 )
@@ -685,6 +686,7 @@ async def request_middleware(request: Request, call_next):
             )
 
     response = await call_next(request)
+    response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
     if request.method in {"GET", "HEAD"} and response.status_code < 400:
         policy = _cache_control_for_path(path)
         if policy:
@@ -3602,6 +3604,13 @@ async def _cached_football(
             return response
         raise
     return _cached_response(request, entry, cache_control, "HIT" if hit else "MISS")
+
+
+@app.get("/robots.txt", include_in_schema=False)
+async def robots_txt() -> PlainTextResponse:
+    # The API is a private data layer; search engines should index the web app
+    # only, never upstream-derived JSON endpoints.
+    return PlainTextResponse("User-agent: *\nDisallow: /\n")
 
 
 @app.get("/health")

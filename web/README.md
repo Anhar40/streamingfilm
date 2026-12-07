@@ -1,6 +1,9 @@
-# MovieBox Web
+# Nontonin Aja Web
 
-React + Vite frontend for the local MovieBox API and the bundled football API proxy.
+React + Vite frontend for the local Nontonin Aja API and the bundled football API proxy.
+
+Production origin: `https://nontonin-one.vercel.app`
+API (not meant to be indexed): `https://api-movie-sigma.vercel.app` (see `backend/`)
 
 ## Requirements
 

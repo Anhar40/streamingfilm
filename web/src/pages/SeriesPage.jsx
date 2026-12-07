@@ -4,15 +4,15 @@ import { getSeries, getSeriesFilters } from '../services/seriesService'
 export default function SeriesPage() {
   return (
     <CatalogPage
-      title="TV Series"
-      subtitle="Katalog serial TV"
+      title="Nonton Serial TV"
+      subtitle="Serial TV terbaru dan populer, lengkap dengan season dan episode."
       loader={getSeries}
       filtersLoader={getSeriesFilters}
       cacheKey="series"
       emptyTitle="Tidak ada serial"
       emptyMessage="Katalog serial belum tersedia saat ini."
-      seoTitle="TV Series — Katalog Serial"
-      seoDescription="Jelajahi katalog serial TV MovieBox: drama, komedi, dan serial populer dengan daftar season, episode, dan pemutar video."
+      seoTitle="Nonton Serial TV Terbaru"
+      seoDescription="Nonton serial TV terbaru di Nontonin Aja: drama, komedi, dan serial populer dengan daftar season, episode, dan pemutar video."
       seoPath="/series"
     />
   )

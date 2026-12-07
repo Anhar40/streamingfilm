@@ -3,43 +3,90 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="sitemap" type="application/xml" href="/sitemap.xml" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#080808" />
     <meta name="color-scheme" content="dark" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
-    <title>MovieBox — Streaming Film, Serial, dan Sepak Bola Live</title>
+    <meta name="application-name" content="Nontonin Aja" />
+    <meta name="apple-mobile-web-app-title" content="Nontonin Aja" />
+    <title>Nontonin Aja — Nonton Film, Serial TV, Anime &amp; Bola Live</title>
     <meta
       name="description"
-      content="Tonton film, serial TV, dan pertandingan sepak bola pilihan di MovieBox. Katalog lengkap, pemutar cepat, subtitle, dan kualitas hingga 1080p."
+      content="Nontonin Aja adalah tempat nonton film, serial TV, anime, dan pertandingan sepak bola live. Katalog lengkap, pemutar cepat, subtitle, dan kualitas hingga 1080p."
     />
     <meta name="robots" content="index, follow, max-image-preview:large" />
-    <meta property="og:site_name" content="MovieBox" />
+    <meta property="og:site_name" content="Nontonin Aja" />
     <meta property="og:locale" content="id_ID" />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="MovieBox — Streaming Film, Serial, dan Sepak Bola Live" />
+    <meta property="og:title" content="Nontonin Aja — Nonton Film, Serial TV, Anime &amp; Bola Live" />
     <meta
       property="og:description"
-      content="Tonton film, serial TV, dan pertandingan sepak bola pilihan di MovieBox. Katalog lengkap, pemutar cepat, subtitle, dan kualitas hingga 1080p."
+      content="Nontonin Aja adalah tempat nonton film, serial TV, anime, dan pertandingan sepak bola live. Katalog lengkap, pemutar cepat, subtitle, dan kualitas hingga 1080p."
     />
-    <meta property="og:image" content="/og-image.png" />
-    <meta property="og:image:alt" content="MovieBox — Streaming Film, Serial, dan Sepak Bola" />
+    <meta property="og:image" content="https://nontonin-one.vercel.app/og-image.png" />
+    <meta property="og:image:alt" content="Nontonin Aja — Nonton Film, Serial TV, Anime &amp; Bola Live" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="/og-image.png" />
+    <meta name="twitter:image" content="https://nontonin-one.vercel.app/og-image.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://streamingfilmapi.vercel.app" crossorigin />
+    <link rel="dns-prefetch" href="https://pbcdn.aoneroom.com" />
+    <link rel="dns-prefetch" href="https://pbcdnw.aoneroom.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&display=swap"
       rel="stylesheet"
     />
+    <script type="application/ld+json" id="nontonin-jsonld">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://nontonin-one.vercel.app/#website",
+            "url": "https://nontonin-one.vercel.app/",
+            "name": "Nontonin Aja",
+            "alternateName": ["NontoninAja", "Nontonin Aja"],
+            "inLanguage": "id-ID",
+            "publisher": { "@id": "https://nontonin-one.vercel.app/#organization" },
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": {
+                "@type": "EntryPoint",
+                "urlTemplate": "https://nontonin-one.vercel.app/search?q={search_term_string}"
+              },
+              "query-input": "required name=search_term_string"
+            }
+          },
+          {
+            "@type": "Organization",
+            "@id": "https://nontonin-one.vercel.app/#organization",
+            "name": "Nontonin Aja",
+            "alternateName": "NontoninAja",
+            "url": "https://nontonin-one.vercel.app/",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://nontonin-one.vercel.app/og-image.png"
+            }
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
     <noscript>
       <div style="padding: 24px; color: #f7f7f7; background: #080808; font-family: system-ui, sans-serif">
-        <h1 style="font-size: 20px; margin: 0 0 8px">MovieBox</h1>
-        <p style="margin: 0; color: #a3a3a3; font-size: 14px; line-height: 1.6">
+        <h1 style="font-size: 20px; margin: 0 0 8px">Nontonin Aja</h1>
+        <p style="margin: 0 0 12px; color: #a3a3a3; font-size: 14px; line-height: 1.6">
           Aplikasi ini memerlukan JavaScript untuk menampilkan katalog dan pemutar video. Aktifkan
           JavaScript di browser kamu untuk melanjutkan.
+        </p>
+        <p style="margin: 0; font-size: 14px; line-height: 1.8">
+          <a href="/movies" style="color: #f7f7f7">Film</a> ·
+          <a href="/series" style="color: #f7f7f7">Serial TV</a> ·
+          <a href="/anime" style="color: #f7f7f7">Anime</a> ·
+          <a href="/football" style="color: #f7f7f7">Sepak Bola Live</a>
         </p>
       </div>
     </noscript>

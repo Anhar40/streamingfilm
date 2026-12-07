@@ -4,15 +4,15 @@ import { getMovieFilters, getMovies } from '../services/movieService'
 export default function MoviesPage() {
   return (
     <CatalogPage
-      title="Movies"
-      subtitle="Katalog film"
+      title="Nonton Film"
+      subtitle="Film terbaru, populer, dan pilihan genre — semua di satu tempat."
       loader={getMovies}
       filtersLoader={getMovieFilters}
       cacheKey="movies"
       emptyTitle="Tidak ada film"
       emptyMessage="Katalog film belum tersedia saat ini."
-      seoTitle="Movies — Katalog Film"
-      seoDescription="Jelajahi katalog film MovieBox: judul populer, rekomendasi, dan film terbaru dengan detail lengkap serta pemutar berkualitas hingga 1080p."
+      seoTitle="Nonton Film Terbaru & Populer"
+      seoDescription="Nonton film terbaru dan populer di Nontonin Aja: katalog film lengkap dengan genre, detail judul, dan pemutar berkualitas hingga 1080p."
       seoPath="/movies"
     />
   )

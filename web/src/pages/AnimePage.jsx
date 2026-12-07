@@ -49,8 +49,8 @@ export default function AnimePage() {
   const [submittedQuery, setSubmittedQuery] = useState('')
 
   useSeo({
-    title: 'Anime - MovieBox',
-    description: 'Nonton anime terbaru, daftar anime, jadwal, dan film anime.',
+    title: 'Nonton Anime Terbaru',
+    description: 'Nonton anime terbaru, daftar anime, jadwal rilis, dan film anime di Nontonin Aja.',
     path: '/anime',
   })
 

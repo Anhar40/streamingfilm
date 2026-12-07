@@ -7,7 +7,7 @@ import { useSeo } from '../hooks/useSeo'
 import { getHome } from '../services/movieService'
 import { getLiveMatches, getUpcomingMatches } from '../services/footballService'
 import { splitHomeSections } from '../utils/normalize'
-import { siteOrigin, websiteJsonLd } from '../utils/seo'
+import { organizationJsonLd, siteOrigin, websiteJsonLd } from '../utils/seo'
 import HeroBanner from '../components/movie/HeroBanner'
 import { MovieRow } from '../components/movie/MovieCard'
 import ContinueWatchingRow from '../components/movie/ContinueWatchingRow'
@@ -70,12 +70,12 @@ export default function HomePage() {
   const [upcomingRef, upcomingVisible] = useInView({ rootMargin: '620px 0px' })
 
   useSeo({
-    title: 'Streaming Film, Serial, dan Sepak Bola Live',
+    title: 'Nonton Film, Serial TV, Anime, dan Bola Live',
     description:
-      'Streaming film, serial TV, dan pertandingan sepak bola pilihan di MovieBox. Jelajahi katalog, cari judul, dan tonton dengan subtitle serta kualitas hingga 1080p.',
+      'Nontonin Aja adalah tempat nonton film, serial TV, anime, dan pertandingan sepak bola live. Jelajahi katalog, cari judul, dan tonton dengan subtitle serta kualitas hingga 1080p.',
     path: '/',
     type: 'website',
-    jsonLd: [websiteJsonLd(siteOrigin())],
+    jsonLd: [websiteJsonLd(siteOrigin()), organizationJsonLd(siteOrigin())],
   })
 
   const home = useApi(
@@ -136,7 +136,7 @@ export default function HomePage() {
       {home.loading && !home.data ? (
         <div className="mb-8 overflow-hidden rounded-2xl border border-white/[0.08] bg-panel sm:mb-10 sm:rounded-3xl">
           <div className="relative flex min-h-[500px] items-end p-5 sm:min-h-[560px] sm:p-8 lg:min-h-[620px] lg:p-12">
-            <h1 className="sr-only">MovieBox — Streaming Film, Serial, dan Sepak Bola Live</h1>
+            <h1 className="sr-only">Nontonin Aja — Nonton Film, Serial TV, Anime, dan Bola Live</h1>
             <Skeleton className="absolute inset-0 h-full w-full rounded-none opacity-30" />
             <div className="relative w-full max-w-md space-y-4">
               <Skeleton className="h-6 w-32 rounded-full" />
@@ -148,7 +148,7 @@ export default function HomePage() {
         </div>
       ) : home.error ? (
         <div className="mb-8">
-          <h1 className="sr-only">MovieBox — Streaming Film, Serial, dan Sepak Bola Live</h1>
+          <h1 className="sr-only">Nontonin Aja — Nonton Film, Serial TV, Anime, dan Bola Live</h1>
           <SectionError error={home.error} onRetry={home.retry} />
         </div>
       ) : (
@@ -195,7 +195,7 @@ export default function HomePage() {
 
       {extraSections.map((section) => (
         <section key={section.title} className="section-gap">
-          <SectionHeader title={section.title} subtitle="Pilihan dari katalog MovieBox" />
+          <SectionHeader title={section.title} subtitle="Pilihan dari katalog Nontonin Aja" />
           <DeferredSection fallback={<PosterRailSkeleton count={6} />}>
             <MovieRow items={section.subjects} ariaLabel={section.title} />
           </DeferredSection>
@@ -254,7 +254,7 @@ export default function HomePage() {
 
       <div className="mt-8 flex items-center justify-center gap-2 rounded-2xl border border-white/[0.07] bg-white/[0.025] px-4 py-3 text-xs text-textTertiary sm:mt-10">
         <Sparkles className="h-3.5 w-3.5 text-accent" />
-        Katalog dan jadwal diperbarui langsung dari sumber data MovieBox.
+        Katalog dan jadwal diperbarui langsung dari sumber datanya.
       </div>
 
       {selectedMatch && (

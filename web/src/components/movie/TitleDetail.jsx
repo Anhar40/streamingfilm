@@ -104,7 +104,7 @@ export function TitleDetail({ subjectId, hintType = 'movie' }) {
       : `Detail ${isSeries ? 'Serial' : 'Film'}`,
     description:
       data?.description ||
-      `Detail ${isSeries ? 'serial' : 'film'} MovieBox dengan informasi judul, genre, dan tombol pemutaran.`,
+      `Detail ${isSeries ? 'serial' : 'film'} Nontonin Aja dengan informasi judul, genre, dan tombol pemutaran.`,
     path: detailPath,
     type: isSeries ? 'video.tv_show' : 'video.movie',
     image: data?.cover ? absoluteUrl(data.cover) : undefined,
