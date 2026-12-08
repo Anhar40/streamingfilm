@@ -1309,6 +1309,10 @@ export function VideoPlayer({
         className={`relative w-full ${
           isFullscreen ? 'h-full' : 'aspect-video max-h-[78vh]'
         }`}
+        style={{
+          transform: isFullscreen ? 'none' : 'scale(0.8)',
+          transformOrigin: 'center',
+        }}
       >
         <video
           ref={videoRef}
@@ -1409,7 +1413,7 @@ export function VideoPlayer({
         )}
 
         {showBigPlay && !errorMessage && (
-          <div className="pointer-events-none absolute inset-0 z-[12] flex items-center justify-center">
+          <div className="pointer-events-none absolute inset-0 z-[25] flex items-center justify-center">
             <span className="flex h-16 w-16 items-center justify-center rounded-full bg-white/95 text-black shadow-2xl sm:h-20 sm:w-20">
               <Play className="ml-1 h-7 w-7 fill-current sm:h-9 sm:w-9" />
             </span>
@@ -1659,7 +1663,7 @@ export function VideoPlayer({
                 )}
               </ControlButton>
 
-              <span className="mx-1 hidden items-center sm:flex">
+              <span className="mx-1 flex items-center">
                 <input
                   type="range"
                   min={0}
@@ -1674,7 +1678,7 @@ export function VideoPlayer({
                     video.volume = next
                     video.muted = next === 0
                   }}
-                  className="h-1 w-16 cursor-pointer appearance-none rounded-full bg-white/25 accent-accent"
+                  className="h-2.5 w-20 cursor-pointer appearance-none rounded-full bg-white/25 accent-accent sm:w-16"
                 />
               </span>
 
@@ -1755,7 +1759,7 @@ export function VideoPlayer({
                       <div
                         role="dialog"
                         aria-label="Pengaturan pemutar"
-                        className="fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-50 max-h-[calc(100dvh-9rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#111]/95 text-white shadow-2xl backdrop-blur-xl sm:absolute sm:inset-x-auto sm:bottom-full sm:right-0 sm:mb-2 sm:max-h-[min(55vh,22rem)] sm:w-[20rem]"
+                        className="fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-[85] max-h-[calc(100dvh-9rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#111]/95 text-white shadow-2xl backdrop-blur-xl sm:absolute sm:inset-x-auto sm:bottom-full sm:right-0 sm:mb-2 sm:max-h-[min(55vh,22rem)] sm:w-[20rem]"
                       >
                         <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2.5">
                           <p className="text-xs font-semibold">Pengaturan pemutar</p>
