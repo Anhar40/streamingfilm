@@ -38,6 +38,7 @@ const SETTINGS_TABS = [
   { id: 'server', label: 'Server', Icon: Server },
   { id: 'speed', label: 'Kecepatan', Icon: Gauge },
   { id: 'subtitle', label: 'Subtitle', Icon: Subtitles },
+  { id: 'audio', label: 'Audio', Icon: Volume2 },
 ]
 
 function clamp(value, min, max) {
@@ -208,6 +209,12 @@ export function VideoPlayer({
   subtitleLoading = false,
   subtitleError = '',
   subtitleActive = null,
+  audioTracks = [],
+  selectedAudioTrack = null,
+  onAudioTrackChange,
+  audioTrackUrl = '',
+  audioLoading = false,
+  audioError = '',
   onProgress,
   onEnded,
   onNextSource,
@@ -286,6 +293,7 @@ export function VideoPlayer({
   const [errorMessage, setErrorMessage] = useState('')
   const [notice, setNotice] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  const rateLimitRef = useRef(0)
 
   const playing = status === 'playing'
   const activeSubtitle = subtitles.find((subtitle) => subtitle.id === selectedSubtitle)
@@ -760,6 +768,12 @@ export function VideoPlayer({
 
   const handleRetry = () => {
     const now = Date.now()
+    if (now < rateLimitRef.current) {
+      const waitSec = Math.max(1, Math.ceil((rateLimitRef.current - now) / 1000))
+      setErrorMessage(`Sumber video sedang rate-limit. Tunggu ${waitSec} detik lalu coba lagi.`)
+      setStatus('error')
+      return
+    }
     if (now - retryGuardRef.current < 1200) return
     retryGuardRef.current = now
     tokenRetrySrcRef.current = ''
@@ -773,6 +787,12 @@ export function VideoPlayer({
   const handleNextSource = () => {
     if (!onNextSource) return
     const now = Date.now()
+    if (now < rateLimitRef.current) {
+      const waitSec = Math.max(1, Math.ceil((rateLimitRef.current - now) / 1000))
+      setErrorMessage(`Sumber video sedang rate-limit. Tunggu ${waitSec} detik sebelum ganti server.`)
+      setStatus('error')
+      return
+    }
     if (now - retryGuardRef.current < 1200) return
     retryGuardRef.current = now
     onNextSource()
@@ -873,10 +893,46 @@ export function VideoPlayer({
     return true
   }, [src])
 
-  const handleVideoError = () => {
+  const isRateLimitedCode = (code) => code === 429 || code === 503
+  const triggerRateLimitCooldown = (seconds = 20) => {
+    const until = Date.now() + Math.max(5, seconds) * 1000
+    rateLimitRef.current = until
+    return until
+  }
+
+  const probeStreamStatus = async (url) => {
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-0' },
+        cache: 'no-store',
+      })
+      return res.status
+    } catch {
+      return 0
+    }
+  }
+
+  const handleVideoError = async () => {
     if (!src || teardownRef.current) return
     const video = videoRef.current
     if (!video) return
+
+    // Rate-limit guard: if proxy/upstream is rate-limiting, do not loop through sources.
+    if (typeof src === 'string' && src.includes('/api/proxy/stream/')) {
+      const code = await probeStreamStatus(src)
+      if (isRateLimitedCode(code)) {
+        triggerRateLimitCooldown(25)
+        setShowSpinner(false)
+        setNotice('')
+        setErrorMessage('Sumber video sedang membatasi permintaan (rate limit). Tunggu sebentar lalu coba lagi.')
+        setStatus('error')
+        setControlsVisible(true)
+        setSettingsOpen(false)
+        return
+      }
+    }
+
     // A proxied URL can 404 when its per-instance token is missing (common on
     // serverless). Refresh playback once for the current source before
     // treating it as dead.
@@ -885,6 +941,15 @@ export function VideoPlayer({
       return
     }
     if (onServerErrorRef.current) {
+      // Avoid hammering source switching during cooldown.
+      if (Date.now() < rateLimitRef.current) {
+        setShowSpinner(false)
+        setErrorMessage('Sumber video sedang membatasi permintaan (rate limit). Tunggu sebentar lalu coba lagi.')
+        setStatus('error')
+        setControlsVisible(true)
+        setSettingsOpen(false)
+        return
+      }
       setShowSpinner(false)
       setNotice('Mencoba server lain...')
       onServerErrorRef.current()
@@ -966,9 +1031,19 @@ export function VideoPlayer({
         hls.attachMedia(video)
         hls.on(Hls.Events.ERROR, (_event, data) => {
           if (!data.fatal) return
+          const responseCode = Number(data?.response?.code || 0)
           const isTokenError =
-            data.type === Hls.ErrorTypes.NETWORK_ERROR && data.response?.code === 404
+            data.type === Hls.ErrorTypes.NETWORK_ERROR && responseCode === 404
           if (isTokenError && recoverProxyToken()) {
+            return
+          }
+          const rateLimited =
+            data.type === Hls.ErrorTypes.NETWORK_ERROR && isRateLimitedCode(responseCode)
+          if (rateLimited) {
+            triggerRateLimitCooldown(25)
+            fail('Sumber video sedang membatasi permintaan (rate limit). Tunggu sebentar lalu coba lagi.')
+            hls.destroy()
+            if (hlsRef.current === hls) hlsRef.current = null
             return
           }
           const canRecover = hlsRecoveryRef.current < 2
@@ -1094,6 +1169,19 @@ export function VideoPlayer({
     }
     return () => clearTimeout(timer)
   }, [subtitleTrackUrl, src])
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return undefined
+    const apply = () => {
+      Array.from(video.audioTracks || []).forEach((track) => {
+        track.mode = audioTrackUrl ? 'showing' : 'disabled'
+      })
+    }
+    apply()
+    const timer = setTimeout(apply, 80)
+    return () => clearTimeout(timer)
+  }, [audioTrackUrl, src])
 
   useEffect(() => {
     if (status !== 'loading' && status !== 'buffering') {
@@ -1309,10 +1397,6 @@ export function VideoPlayer({
         className={`relative w-full ${
           isFullscreen ? 'h-full' : 'aspect-video max-h-[78vh]'
         }`}
-        style={{
-          transform: isFullscreen ? 'none' : 'scale(0.8)',
-          transformOrigin: 'center',
-        }}
       >
         <video
           ref={videoRef}
@@ -1389,6 +1473,16 @@ export function VideoPlayer({
               default
             />
           )}
+
+          {audioTrackUrl && (
+            <track
+              key={`audio-${audioTrackUrl}`}
+              kind="audio"
+              src={audioTrackUrl}
+              label={selectedAudioTrack?.language || selectedAudioTrack?.lang_name || 'Audio Dub'}
+              default
+            />
+          )}
         </video>
 
         {/* Click/tap surface: single click play/pause, double click ±10s. */}
@@ -1414,9 +1508,14 @@ export function VideoPlayer({
 
         {showBigPlay && !errorMessage && (
           <div className="pointer-events-none absolute inset-0 z-[25] flex items-center justify-center">
-            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-white/95 text-black shadow-2xl sm:h-20 sm:w-20">
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label="Putar"
+              className="pointer-events-auto flex h-16 w-16 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-white/95 text-black shadow-2xl sm:h-20 sm:w-20"
+            >
               <Play className="ml-1 h-7 w-7 fill-current sm:h-9 sm:w-9" />
-            </span>
+            </button>
           </div>
         )}
 
@@ -1663,7 +1762,8 @@ export function VideoPlayer({
                 )}
               </ControlButton>
 
-              <span className="mx-1 flex items-center">
+              {/* Slider volume: disembunyikan di Android/HP, tampil di sm ke atas. */}
+              <span className="mx-1 hidden items-center sm:flex">
                 <input
                   type="range"
                   min={0}
@@ -1678,7 +1778,7 @@ export function VideoPlayer({
                     video.volume = next
                     video.muted = next === 0
                   }}
-                  className="h-2.5 w-20 cursor-pointer appearance-none rounded-full bg-white/25 accent-accent sm:w-16"
+                  className="h-2.5 w-16 cursor-pointer appearance-none rounded-full bg-white/25 accent-accent"
                 />
               </span>
 
@@ -1700,19 +1800,22 @@ export function VideoPlayer({
               </span>
 
               <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
+                {/* Label kualitas (mis. 1080): disembunyikan di semua ukuran layar.
+                    Kualitas tetap bisa dipilih lewat menu Pengaturan. */}
                 {qualities.length > 0 && (
                   <button
                     type="button"
                     onClick={() => openSettings('quality')}
                     aria-label={qualityLabel ? `Kualitas video: ${qualityLabel}` : 'Pilih kualitas video'}
-                    className="flex min-h-[34px] items-center rounded-lg border border-white/15 bg-black/35 px-2 text-[10px] font-bold uppercase tracking-wide text-white/90 transition hover:border-white/30 hover:bg-black/55 sm:hidden"
+                    className="hidden min-h-[34px] items-center rounded-lg border border-white/15 bg-black/35 px-2 text-[10px] font-bold uppercase tracking-wide text-white/90 transition hover:border-white/30 hover:bg-black/55"
                   >
                     {qualityLabel || 'Kualitas'}
                   </button>
                 )}
 
+                {/* Tombol subtitle: disembunyikan di Android/HP, tampil di sm ke atas. */}
                 {subtitles.length > 0 && (
-                  <span className="flex items-center">
+                  <span className="hidden items-center sm:flex">
                     <ControlButton
                       label={
                         subtitleEnabled
@@ -1730,6 +1833,20 @@ export function VideoPlayer({
                       <Subtitles className="h-5 w-5" />
                     </ControlButton>
                   </span>
+                )}
+
+                {audioTracks.length > 0 && (
+                  <ControlButton
+                    label={
+                      selectedAudioTrack?.language ||
+                      selectedAudioTrack?.lang_name ||
+                      'Audio Dub'
+                    }
+                    active={Boolean(selectedAudioTrack)}
+                    onClick={() => openSettings('audio')}
+                  >
+                    <Volume2 className="h-5 w-5" />
+                  </ControlButton>
                 )}
 
                 <div ref={settingsRef} className="relative">
@@ -1773,7 +1890,7 @@ export function VideoPlayer({
                           </button>
                         </div>
 
-                        <div className="flex gap-1 border-b border-white/10 p-1.5">
+                        <div className="flex gap-1 overflow-x-auto border-b border-white/10 p-1.5">
                           {SETTINGS_TABS.map(({ id, label, Icon }) => (
                             <button
                               key={id}
@@ -1908,6 +2025,51 @@ export function VideoPlayer({
                                 <p className="px-1 pt-1 text-[11px] text-white/55">
                                   Tidak ada track subtitle untuk judul ini.
                                 </p>
+                              )}
+                            </div>
+                          )}
+
+                          {settingsTab === 'audio' && (
+                            <div className="flex flex-col gap-1">
+                              {audioTracks.length > 0 ? (
+                                audioTracks.map((dub) => {
+                                  const active =
+                                    Boolean(selectedAudioTrack) &&
+                                    String(selectedAudioTrack?.subject_id ?? selectedAudioTrack?.id ?? '') ===
+                                      String(dub.subject_id ?? '')
+                                  return (
+                                    <button
+                                      key={`${dub.subject_id}-${dub.lang_name}`}
+                                      type="button"
+                                      onClick={() => {
+                                        onAudioTrackChange?.(dub)
+                                      }}
+                                      aria-pressed={active}
+                                      className={`flex min-h-[38px] items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold transition ${
+                                        active
+                                          ? 'bg-accent text-white'
+                                          : 'bg-white/[0.06] text-white/70 hover:bg-white/10 hover:text-white'
+                                      }`}
+                                    >
+                                      {active ? (
+                                        <Check className="h-3.5 w-3.5 flex-none" />
+                                      ) : (
+                                        <Volume2 className="h-3.5 w-3.5 flex-none opacity-60" />
+                                      )}
+                                      <span className="truncate">{dub.lang_name || dub.language || 'Audio'}</span>
+                                    </button>
+                                  )
+                                })
+                              ) : (
+                                <p className="px-1 pt-1 text-[11px] text-white/55">
+                                  Tidak ada pilihan audio (dub) untuk judul ini.
+                                </p>
+                              )}
+                              {audioLoading && (
+                                <p className="px-1 pt-1 text-[11px] text-white/60">Memuat audio...</p>
+                              )}
+                              {audioError && (
+                                <p className="px-1 pt-1 text-[11px] text-red-300">{audioError}</p>
                               )}
                             </div>
                           )}

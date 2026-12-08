@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
-  ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
+  Check,
+  ChevronDown,
   Film,
   Info,
+  ListVideo,
   Play,
-  Tv,
+  Share2,
+  SkipBack,
+  SkipForward,
 } from 'lucide-react'
 import { useApi } from '../hooks/useApi'
 import { useSeo } from '../hooks/useSeo'
@@ -76,6 +78,8 @@ function buildQualities(streams) {
   return Array.from(groups.values())
 }
 
+
+
 function adjacentEpisode(seasons, season, episode, direction) {
   if (!seasons.length) return null
   const index = seasons.findIndex((item) => item.season === season)
@@ -109,6 +113,15 @@ function pickCaption(captions, excludeIds = []) {
   )
 }
 
+/* Shared UI class tokens (styling only) */
+const focusRing =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50'
+const touch = 'touch-manipulation select-none transition active:scale-[0.97]'
+// Edge-to-edge on phones (like YouTube). If your page wrapper has no 16px side
+// padding, remove "-mx-4".
+const playerFrame = '-mx-4 overflow-hidden bg-black sm:mx-0 sm:rounded-2xl'
+const pill = `inline-flex min-h-[40px] flex-shrink-0 items-center gap-2 rounded-full bg-white/[0.08] px-4 text-sm font-medium text-white hover:bg-white/[0.14] disabled:pointer-events-none disabled:opacity-35 ${touch} ${focusRing}`
+
 export default function PlayerPage() {
   const { type, subjectId } = useParams()
   const [searchParams] = useSearchParams()
@@ -126,12 +139,23 @@ export default function PlayerPage() {
   const [subtitleError, setSubtitleError] = useState('')
   const [subtitleNotice, setSubtitleNotice] = useState('')
   const [failedSubtitles, setFailedSubtitles] = useState([])
+  const [audioTracks, setAudioTracks] = useState([])
+  const [selectedAudioTrack, setSelectedAudioTrack] = useState(null)
+  const [audioStreams, setAudioStreams] = useState([])
+  const [audioLoading, setAudioLoading] = useState(false)
+  const [audioError, setAudioError] = useState('')
   const [startTime, setStartTime] = useState(0)
+  const playbackPositionRef = useRef(0)
   const [ended, setEnded] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const lastSavedRef = useRef(0)
   const autoSubtitleRef = useRef('')
   const subtitleTokenRetryRef = useRef('')
   const sourceFailuresRef = useRef(0)
+  const lastSourceSwitchRef = useRef(0)
+  const audioTracksRef = useRef([])
+  const audioSwitchIdRef = useRef(0)
 
   const detail = useApi(
     `detail:${subjectId}`,
@@ -170,10 +194,19 @@ export default function PlayerPage() {
     { enabled: Boolean(subjectId) && isSeries, staleTime: 10 * 60 * 1000 },
   )
 
-  const streams = useMemo(
+  const baseStreams = useMemo(
     () => streamsResource.data?.streams || [],
     [streamsResource.data],
   )
+
+  const usingAlternateAudio =
+    Boolean(selectedAudioTrack?.subject_id) &&
+    String(selectedAudioTrack.subject_id) !== String(subjectId)
+
+  const streams = useMemo(() => {
+    if (usingAlternateAudio) return audioStreams
+    return baseStreams
+  }, [usingAlternateAudio, audioStreams, baseStreams])
   const qualities = useMemo(() => buildQualities(streams), [streams])
   const captions = useMemo(() => captionsResource.data || [], [captionsResource.data])
   const retryCaptions = captionsResource.retry
@@ -200,6 +233,11 @@ export default function PlayerPage() {
 
   const goToNextSource = () => {
     if (currentSources.length < 2) return
+    const now = Date.now()
+    // Backoff to avoid hammering upstream/CDN when sources are rate-limited.
+    if (now - lastSourceSwitchRef.current < 8000) return
+    lastSourceSwitchRef.current = now
+
     // Stop automatic server hopping once every source has failed twice; the
     // player then shows the error instead of reloading forever.
     if (sourceFailuresRef.current >= currentSources.length * 2) {
@@ -263,6 +301,12 @@ export default function PlayerPage() {
     sourceFailuresRef.current = 0
     setEnded(false)
     lastSavedRef.current = 0
+    playbackPositionRef.current = 0
+    setAudioTracks([])
+    setSelectedAudioTrack(null)
+    setAudioStreams([])
+    setAudioError('')
+    setAudioLoading(false)
 
     const saved = getProgressEntries().find(
       (entry) =>
@@ -379,6 +423,74 @@ export default function PlayerPage() {
     setSelectedSubtitle(id)
   }, [])
 
+  const handleAudioTrackChange = useCallback(async (dub) => {
+    const next = dub || null
+    const requestId = ++audioSwitchIdRef.current
+    setAudioError('')
+    setAudioStreams([])
+
+    const nextId = String(next?.subject_id || '')
+    const isOriginal = !nextId || nextId === String(subjectId)
+    const originalTrack =
+      audioTracksRef.current.find(
+        (t) => String(t.subject_id) === String(subjectId) || /original/i.test(String(t.lang_name || '')),
+      ) || (audioTracksRef.current.length ? { subject_id: subjectId, lang_name: 'Audio Asli' } : next)
+
+    // Resume from current position when switching audio source.
+    const resumeAt = Math.max(0, Math.floor(playbackPositionRef.current || 0))
+    if (resumeAt > 0) setStartTime(resumeAt)
+
+    if (isOriginal) {
+      setSelectedAudioTrack(originalTrack || next)
+      setAudioLoading(false)
+      setAudioStreams([])
+      return
+    }
+
+    setSelectedAudioTrack(next)
+    setAudioLoading(true)
+    try {
+      const result = await getStreams(nextId, {
+        season,
+        episode,
+        detailPath: next?.detail_path || undefined,
+      })
+      if (requestId !== audioSwitchIdRef.current) return
+      const list = Array.isArray(result?.streams) ? result.streams : []
+      const playable = list.filter((s) => s?.url && isPlayableStream(s))
+      if (!playable.length) {
+        setSelectedAudioTrack(originalTrack || null)
+        setAudioStreams([])
+        setAudioError('Audio dub ini tidak didukung. Dikembalikan ke audio asli.')
+        return
+      }
+      setAudioStreams(list)
+    } catch (err) {
+      if (requestId !== audioSwitchIdRef.current) return
+      setSelectedAudioTrack(originalTrack || null)
+      setAudioStreams([])
+      setAudioError('Audio dub ini tidak didukung. Dikembalikan ke audio asli.')
+    } finally {
+      if (requestId === audioSwitchIdRef.current) setAudioLoading(false)
+    }
+  }, [subjectId, season, episode])
+
+  useEffect(() => {
+    const dubs = Array.isArray(detail.data?.dubs) ? detail.data.dubs : []
+    const tracks = dubs.filter((dub) => dub?.lang_name || dub?.language)
+    audioTracksRef.current = tracks
+    setAudioTracks(tracks)
+    setSelectedAudioTrack((current) => {
+      if (!tracks.length) return null
+      if (current && tracks.some((t) => String(t.subject_id) === String(current.subject_id))) return current
+      const original = tracks.find((t) => String(t.subject_id) === String(subjectId) || /original/i.test(String(t.lang_name || '')))
+      return original || tracks[0]
+    })
+    setAudioStreams([])
+    setAudioError('')
+    setAudioLoading(false)
+  }, [detail.data?.dubs, subjectId])
+
   const previousEpisode = isSeries ? adjacentEpisode(seasons, season, episode, -1) : null
   const nextEpisode = isSeries ? adjacentEpisode(seasons, season, episode, 1) : null
 
@@ -391,6 +503,7 @@ export default function PlayerPage() {
 
   const handleProgress = useCallback(
     (position, duration) => {
+      playbackPositionRef.current = position || 0
       if (!detail.data || !duration) return
       if (isShortSource) return
       if (lastSavedRef.current && Math.abs(position - lastSavedRef.current) < 5) return
@@ -420,6 +533,11 @@ export default function PlayerPage() {
     language: caption.language,
   }))
 
+  const originalAudioTrack =
+    audioTracks.find(
+      (t) => String(t.subject_id) === String(subjectId) || /original/i.test(String(t.lang_name || '')),
+    ) || (audioTracks.length ? { subject_id: subjectId, lang_name: 'Audio Asli' } : null)
+
   useSeo({
     title: `Nonton ${title}${isSeries ? ` Season ${season} Episode ${episode}` : ''}`,
     description: `Putar ${title}${isSeries ? ` season ${season} episode ${episode}` : ''} di Nontonin Aja dengan pilihan kualitas, server, dan subtitle.`,
@@ -430,138 +548,224 @@ export default function PlayerPage() {
     robots: 'noindex, follow',
   })
 
+  const currentSeasonData = seasons.find((item) => item.season === season)
+  const episodeList = currentSeasonData
+    ? Array.from({ length: currentSeasonData.episodeCount }, (_, i) => i + 1)
+    : []
+  const hasSidebar = isSeries && seasons.length > 0
+  const year = (detail.data?.release_date || '').slice(0, 4)
+  const overview = detail.data?.description || detail.data?.overview || ''
+
+  const handleShare = () => {
+    const url = window.location.href
+    if (navigator.share) {
+      navigator.share({ title, text: title, url }).catch(() => {})
+      return
+    }
+    navigator.clipboard
+      ?.writeText(url)
+      .then(() => {
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1800)
+      })
+      .catch(() => {})
+  }
+
   return (
-    <div className="animate-fade-in">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 sm:mb-5">
-        <div className="flex min-w-0 items-center gap-3">
-          <Link
-            to={detailHref}
-            aria-label="Kembali ke detail"
-            className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.045] text-textSecondary transition hover:border-white/20 hover:bg-white/[0.08] hover:text-white"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Link>
-          <div className="min-w-0">
-            <span className="eyebrow text-[9px]">Now Playing</span>
-            <h1 className="mt-1 truncate text-base font-bold tracking-[-0.02em] text-white sm:text-xl">
-              {title}
-            </h1>
-            <p className="mt-0.5 text-[11px] text-textTertiary">
-              {isSeries ? `Season ${season} Episode ${episode}` : 'Movie'}
-              {detail.data?.release_date ? ` • ${detail.data.release_date.slice(0, 4)}` : ''}
-            </p>
-          </div>
-        </div>
+    <div className="animate-fade-in mx-auto w-full max-w-[1800px] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+      <div
+        className={`grid gap-4 lg:gap-6 ${
+          hasSidebar ? 'lg:grid-cols-[minmax(0,1fr)_380px] xl:grid-cols-[minmax(0,1fr)_420px]' : ''
+        }`}
+      >
+        {/* ================= MAIN COLUMN ================= */}
+        <div className="min-w-0">
+          {/* ---------- Player area ---------- */}
+          {(streamsResource.loading && !streamsResource.data) || (audioLoading && !currentStream) ? (
+            <div className={`relative aspect-video w-full ${playerFrame}`}>
+              <Skeleton className="h-full w-full rounded-none" />
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 text-center">
+                <div className="loader" />
+                <p className="text-xs text-textSecondary sm:text-sm">
+                  {audioLoading ? 'Menyiapkan audio dub...' : 'Menyiapkan sumber stream...'}
+                </p>
+              </div>
+            </div>
+          ) : streamsResource.error ? (
+            <ErrorState message={streamsResource.error.message} onRetry={streamsResource.retry} />
+          ) : !currentStream ? (
+            <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 bg-white/[0.04] px-5 text-center sm:rounded-2xl">
+              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.08] text-textTertiary">
+                <Film className="h-6 w-6" />
+              </span>
+              <p className="text-sm font-semibold text-white">Tidak ada sumber yang dapat diputar</p>
+              <p className="max-w-md text-xs leading-relaxed text-textSecondary sm:text-sm">
+                {audioError
+                  ? audioError
+                  : streams.length === 0
+                    ? 'tidak mengembalikan sumber video untuk judul/episode ini.'
+                    : `${unsupportedStreams.length} sumber tersedia tetapi menggunakan format yang tidak didukung pemutar browser (mis. MPEG-DASH).`}
+              </p>
+              <button
+                type="button"
+                onClick={
+                  audioError && originalAudioTrack
+                    ? () => handleAudioTrackChange(originalAudioTrack)
+                    : usingAlternateAudio
+                      ? () => handleAudioTrackChange(selectedAudioTrack)
+                      : streamsResource.retry
+                }
+                className={`${pill} mt-2 bg-white text-black hover:bg-white/90`}
+              >
+                {audioError ? 'Kembali ke Audio Asli' : 'Coba Lagi'}
+              </button>
+            </div>
+          ) : (
+            <div className={playerFrame}>
+              <VideoPlayer
+                src={currentStream.url}
+                poster={poster}
+                title={title}
+                episodeLabel={isSeries ? `Season ${season} Episode ${episode}` : ''}
+                startTime={startTime}
+                startKey={`${subjectId}-${season}-${episode}-${selectedAudioTrack?.subject_id || 'orig'}`}
+                qualities={qualities.map((quality) => ({ id: quality.id, label: quality.label }))}
+                selectedQuality={currentQuality?.id || ''}
+                onQualityChange={changeQuality}
+                sources={currentSources}
+                selectedSource={currentSource?.id || ''}
+                onSourceChange={changeSource}
+                subtitles={subtitleOptions}
+                selectedSubtitle={selectedSubtitle}
+                onSubtitleChange={handleSubtitleChange}
+                subtitleTrackUrl={subtitleTrack.url}
+                subtitleLoading={subtitleLoading}
+                subtitleError={subtitleError}
+                subtitleActive={Boolean(subtitleTrack.url) && subtitleTrack.id === selectedSubtitle}
+                audioTracks={audioTracks}
+                selectedAudioTrack={selectedAudioTrack}
+                onAudioTrackChange={handleAudioTrackChange}
+                audioTrackUrl={''}
+                audioLoading={audioLoading}
+                audioError={audioError}
+                onProgress={handleProgress}
+                onEnded={() => setEnded(true)}
+                onNextSource={currentSources.length > 1 ? goToNextSource : undefined}
+                onRetry={streamsResource.retry}
+                onServerError={currentSources.length > 1 ? goToNextSource : undefined}
+                episodeNavigation={
+                  isSeries && (previousEpisode || nextEpisode)
+                    ? {
+                        hasPrevious: Boolean(previousEpisode),
+                        hasNext: Boolean(nextEpisode),
+                        onPrevious: () => goToEpisode(previousEpisode),
+                        onNext: () => goToEpisode(nextEpisode),
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          )}
 
-        {isSeries && (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={!previousEpisode}
-              onClick={() => goToEpisode(previousEpisode)}
-              className="btn-ghost min-h-[38px] px-3 disabled:opacity-35"
-            >
-              <ChevronLeft className="h-4 w-4" />
-              <span className="hidden sm:inline">Episode sebelumnya</span>
-              <span className="sm:hidden">Prev</span>
-            </button>
-            <button
-              type="button"
-              disabled={!nextEpisode}
-              onClick={() => goToEpisode(nextEpisode)}
-              className="btn-primary min-h-[38px] px-3.5 disabled:opacity-35"
-            >
-              <span className="hidden sm:inline">Episode berikutnya</span>
-              <span className="sm:hidden">Next</span>
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-      </div>
+          {audioError && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+              <div className="min-w-0">
+                <p className="font-medium">Audio tidak didukung</p>
+                <p className="mt-0.5 text-xs text-amber-100/80">{audioError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleAudioTrackChange(originalAudioTrack)}
+                className="inline-flex min-h-[36px] items-center rounded-full bg-white/10 px-4 text-xs font-semibold text-white transition hover:bg-white/15"
+              >
+                Kembali ke Audio Asli
+              </button>
+            </div>
+          )}
 
-      {streamsResource.loading && !streamsResource.data ? (
-        <div>
-          <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-white/[0.08] bg-[#050505]">
-            <Skeleton className="h-full w-full rounded-none" />
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3">
-              <div className="loader" />
-              <p className="text-xs text-textSecondary">Menyiapkan sumber stream...</p>
+          {/* ---------- Title ---------- */}
+          <h1 className="mt-3 line-clamp-2 text-lg font-semibold leading-snug tracking-[-0.01em] text-white sm:mt-4 sm:text-xl">
+            {title}
+            {isSeries && (
+              <span className="font-normal text-textSecondary">
+                {' '}
+                · S{season} E{episode}
+              </span>
+            )}
+          </h1>
+
+          {/* ---------- Meta + actions ---------- */}
+          <div className="mt-3 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <Link
+              to={detailHref}
+              className={`group flex min-w-0 items-center gap-3 rounded-full pr-2 ${touch} ${focusRing}`}
+            >
+              <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center overflow-hidden rounded-full bg-white/[0.08] text-textTertiary">
+                {poster ? (
+                  <img src={poster} alt="" className="h-full w-full object-cover" loading="lazy" />
+                ) : (
+                  <Film className="h-5 w-5" />
+                )}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold text-white group-hover:underline">
+                  {isSeries ? 'Series' : 'Movie'}
+                  {year ? ` • ${year}` : ''}
+                </span>
+                <span className="block truncate text-xs text-textTertiary">Lihat halaman detail</span>
+              </span>
+            </Link>
+
+            <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:px-0 lg:pb-0 [&::-webkit-scrollbar]:hidden">
+              {isSeries && (
+                <>
+                  <button
+                    type="button"
+                    disabled={!previousEpisode}
+                    onClick={() => goToEpisode(previousEpisode)}
+                    className={pill}
+                  >
+                    <SkipBack className="h-4 w-4" />
+                    Sebelumnya
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!nextEpisode}
+                    onClick={() => goToEpisode(nextEpisode)}
+                    className={pill}
+                  >
+                    <SkipForward className="h-4 w-4" />
+                    Berikutnya
+                  </button>
+                </>
+              )}
+              <button type="button" onClick={handleShare} className={pill}>
+                {copied ? <Check className="h-4 w-4" /> : <Share2 className="h-4 w-4" />}
+                {copied ? 'Tertaut' : 'Bagikan'}
+              </button>
+              <Link to={detailHref} className={pill}>
+                <Info className="h-4 w-4" />
+                Detail
+              </Link>
             </div>
           </div>
-        </div>
-      ) : streamsResource.error ? (
-        <ErrorState message={streamsResource.error.message} onRetry={streamsResource.retry} />
-      ) : !currentStream ? (
-        <div className="surface-card flex flex-col items-center px-6 py-14 text-center">
-          <span className="mb-4 flex h-14 w-14 items-center justify-center rounded-full border border-white/10 bg-white/[0.045] text-textTertiary">
-            <Film className="h-7 w-7" />
-          </span>
-          <p className="text-sm font-semibold text-white">Tidak ada sumber yang dapat diputar</p>
-          <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-textSecondary">
-            {streams.length === 0
-              ? 'tidak mengembalikan sumber video untuk judul/episode ini.'
-              : `${unsupportedStreams.length} sumber tersedia tetapi menggunakan format yang tidak didukung pemutar browser (mis. MPEG-DASH).`}
-          </p>
-          <button type="button" onClick={streamsResource.retry} className="btn-primary mt-5">
-            Coba Lagi
-          </button>
-        </div>
-      ) : (
-        <>
-          <VideoPlayer
-            src={currentStream.url}
-            poster={poster}
-            title={title}
-            episodeLabel={isSeries ? `Season ${season} Episode ${episode}` : ''}
-            startTime={startTime}
-            startKey={`${subjectId}-${season}-${episode}`}
-            qualities={qualities.map((quality) => ({ id: quality.id, label: quality.label }))}
-            selectedQuality={currentQuality?.id || ''}
-            onQualityChange={changeQuality}
-            sources={currentSources}
-            selectedSource={currentSource?.id || ''}
-            onSourceChange={changeSource}
-            subtitles={subtitleOptions}
-            selectedSubtitle={selectedSubtitle}
-            onSubtitleChange={handleSubtitleChange}
-            subtitleTrackUrl={subtitleTrack.url}
-            subtitleLoading={subtitleLoading}
-            subtitleError={subtitleError}
-            subtitleActive={Boolean(subtitleTrack.url) && subtitleTrack.id === selectedSubtitle}
-            onProgress={handleProgress}
-            onEnded={() => setEnded(true)}
-            onNextSource={currentSources.length > 1 ? goToNextSource : undefined}
-            onRetry={streamsResource.retry}
-            onServerError={currentSources.length > 1 ? goToNextSource : undefined}
-            episodeNavigation={
-              isSeries && (previousEpisode || nextEpisode)
-                ? {
-                    hasPrevious: Boolean(previousEpisode),
-                    hasNext: Boolean(nextEpisode),
-                    onPrevious: () => goToEpisode(previousEpisode),
-                    onNext: () => goToEpisode(nextEpisode),
-                  }
-                : undefined
-            }
-          />
 
+          {/* ---------- Notices ---------- */}
           {(subtitleNotice || subtitleError) && captions.length > 0 && (
             <div
               role="status"
-              className={`mt-3 rounded-xl border p-3 text-xs leading-relaxed ${
+              className={`mt-3 rounded-xl px-4 py-3 text-[13px] leading-relaxed ${
                 subtitleError
-                  ? 'border-amber-500/20 bg-amber-500/[0.07] text-amber-200/90'
-                  : 'border-white/10 bg-white/[0.04] text-textSecondary'
+                  ? 'bg-amber-500/[0.09] text-amber-200/90'
+                  : 'bg-white/[0.06] text-textSecondary'
               }`}
             >
-              {subtitleError
-                ? `Subtitle: ${subtitleError}`
-                : subtitleNotice}
+              {subtitleError ? `Subtitle: ${subtitleError}` : subtitleNotice}
             </div>
           )}
 
           {isShortSource && (
-            <div className="mt-3 rounded-xl border border-amber-500/20 bg-amber-500/[0.07] p-3 text-xs leading-relaxed text-amber-200/90">
+            <div className="mt-3 rounded-xl bg-amber-500/[0.09] px-4 py-3 text-[13px] leading-relaxed text-amber-200/90">
               Sumber ini hanya berisi cuplikan {formatClock(currentStream.durationSec)} dari durasi
               penuh {formatClock(longestDuration)}. Pilih server lain untuk versi lengkap bila
               tersedia.
@@ -569,8 +773,8 @@ export default function PlayerPage() {
           )}
 
           {ended && (
-            <div className="mt-3 flex flex-col items-start justify-between gap-3 rounded-xl border border-accent/20 bg-accent/[0.06] p-4 sm:flex-row sm:items-center">
-              <p className="text-sm text-white">
+            <div className="mt-3 flex flex-col gap-3 rounded-xl bg-white/[0.06] p-4 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm font-medium text-white">
                 {isSeries ? 'Episode selesai.' : 'Video selesai diputar.'}
               </p>
               <div className="flex flex-wrap gap-2">
@@ -578,13 +782,13 @@ export default function PlayerPage() {
                   <button
                     type="button"
                     onClick={() => goToEpisode(nextEpisode)}
-                    className="btn-primary min-h-[38px] px-3.5 text-xs"
+                    className={`${pill} bg-white text-black hover:bg-white/90`}
                   >
                     <Play className="h-4 w-4 fill-current" />
                     Episode berikutnya
                   </button>
                 )}
-                <Link to={detailHref} className="btn-secondary min-h-[38px] px-3.5 text-xs">
+                <Link to={detailHref} className={pill}>
                   <Info className="h-4 w-4" />
                   Lihat Detail
                 </Link>
@@ -592,61 +796,133 @@ export default function PlayerPage() {
             </div>
           )}
 
-          <div className="surface-card mt-4 hidden p-4 sm:block sm:p-5">
-            <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/20 bg-accent/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-red-300">
-                    <Tv className="h-3.5 w-3.5" />
-                    {currentStream.format || 'Video'}
-                  </span>
-                  <span className="chip">{currentStream.quality || 'Default'}</span>
-                  {currentStream.codec && <span className="chip">{currentStream.codec}</span>}
-                  {currentStream.sizeMb > 0 && <span className="chip">{formatSize(currentStream.sizeMb)}</span>}
-                </div>
-                <p className="mt-3 line-clamp-2 text-[11px] text-textTertiary">
-                  Sumber: {currentStream.source || 'Tidak diketahui'}
-                </p>
+          {/* ---------- Description box (YouTube style) ---------- */}
+          {currentStream && (
+            <div className="mt-3 rounded-xl bg-white/[0.06] p-3.5 sm:p-4">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-white">
+                <span>{currentStream.format || 'Video'}</span>
+                <span className="text-textTertiary">•</span>
+                <span>{currentStream.quality || 'Default'}</span>
+                {currentStream.codec && (
+                  <>
+                    <span className="text-textTertiary">•</span>
+                    <span>{currentStream.codec}</span>
+                  </>
+                )}
+                {currentStream.sizeMb > 0 && (
+                  <>
+                    <span className="text-textTertiary">•</span>
+                    <span>{formatSize(currentStream.sizeMb)}</span>
+                  </>
+                )}
               </div>
 
-              <div className="flex w-full flex-col gap-3 sm:max-w-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (navigator.share) {
-                      navigator
-                        .share({
-                          title: title,
-                          text: title,
-                          url: window.location.href,
-                        })
-                        .catch(() => {})
-                    } else {
-                      navigator.clipboard?.writeText(window.location.href).catch(() => {})
-                    }
-                  }}
-                  className="btn-secondary min-h-[40px] justify-center"
+              {overview && (
+                <p
+                  className={`mt-2 text-[13px] leading-relaxed text-textSecondary ${
+                    expanded ? '' : 'line-clamp-2'
+                  }`}
                 >
-                  Bagikan
-                </button>
+                  {overview}
+                </p>
+              )}
+
+              <div className={`${expanded ? 'mt-3 block' : 'hidden'} space-y-2 text-xs text-textTertiary`}>
+                <p>Sumber: {currentStream.source || 'Tidak diketahui'}</p>
+                {unsupportedStreams.length > 0 && (
+                  <p>
+                    {unsupportedStreams.length} sumber lain tidak ditampilkan karena formatnya tidak
+                    didukung pemutar HTML5 (mis. DASH).
+                  </p>
+                )}
               </div>
+
+              <button
+                type="button"
+                onClick={() => setExpanded((value) => !value)}
+                aria-expanded={expanded}
+                className={`mt-2 inline-flex min-h-[32px] items-center gap-1 rounded-md text-xs font-semibold text-white/90 hover:text-white ${touch} ${focusRing}`}
+              >
+                {expanded ? 'Lebih sedikit' : 'Selengkapnya'}
+                <ChevronDown className={`h-4 w-4 transition ${expanded ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
+          )}
+
+          {detail.error && !streamsResource.loading && (
+            <p className="mt-3 text-xs text-textTertiary">
+              Metadata judul tidak dapat dimuat; pemutaran tetap menggunakan ID dari URL.
+            </p>
+          )}
+        </div>
+
+        {/* ================= SIDEBAR: Up next / episodes ================= */}
+        {hasSidebar && (
+          <aside className="min-w-0 rounded-xl border border-white/[0.08] bg-white/[0.03] lg:self-start">
+            <div className="flex items-center justify-between gap-3 px-4 pt-3.5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <ListVideo className="h-4 w-4 text-textSecondary" />
+                Daftar episode
+              </div>
+              <span className="text-xs text-textTertiary">
+                {episode}/{currentSeasonData?.episodeCount || episodeList.length}
+              </span>
             </div>
 
-            {unsupportedStreams.length > 0 && (
-              <p className="mt-4 border-t border-white/[0.07] pt-3 text-[11px] text-textTertiary">
-                {unsupportedStreams.length} sumber lain tidak ditampilkan karena formatnya tidak
-                didukung pemutar HTML5 (mis. DASH).
-              </p>
+            {seasons.length > 1 && (
+              <div className="flex gap-2 overflow-x-auto px-4 pt-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {seasons.map((item) => (
+                  <button
+                    key={item.season}
+                    type="button"
+                    onClick={() => goToEpisode({ season: item.season, episode: 1 })}
+                    aria-pressed={item.season === season}
+                    className={`min-h-[36px] flex-shrink-0 rounded-lg px-3.5 text-xs font-semibold ${touch} ${focusRing} ${
+                      item.season === season
+                        ? 'bg-white text-black'
+                        : 'bg-white/[0.08] text-white hover:bg-white/[0.14]'
+                    }`}
+                  >
+                    Season {item.season}
+                  </button>
+                ))}
+              </div>
             )}
-          </div>
-        </>
-      )}
 
-      {detail.error && !streamsResource.loading && (
-        <p className="mt-3 text-[11px] text-textTertiary">
-          Metadata judul tidak dapat dimuat; pemutaran tetap menggunakan ID dari URL.
-        </p>
-      )}
+            <ul className="mt-3 max-h-[420px] overflow-y-auto overscroll-contain px-2 pb-2 lg:max-h-[calc(100vh-14rem)]">
+              {episodeList.map((number) => {
+                const active = number === episode
+                return (
+                  <li key={number}>
+                    <button
+                      type="button"
+                      onClick={() => goToEpisode({ season, episode: number })}
+                      aria-current={active ? 'true' : undefined}
+                      className={`flex min-h-[48px] w-full items-center gap-3 rounded-lg px-3 text-left ${touch} ${focusRing} ${
+                        active ? 'bg-white/[0.12]' : 'hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <span
+                        className={`flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+                          active ? 'bg-white text-black' : 'bg-white/[0.08] text-textSecondary'
+                        }`}
+                      >
+                        {active ? <Play className="h-3.5 w-3.5 fill-current" /> : number}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-sm text-white">
+                        Episode {number}
+                      </span>
+                      {active && (
+                        <span className="text-[11px] font-medium text-textTertiary">Sedang diputar</span>
+                      )}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </aside>
+        )}
+      </div>
     </div>
   )
 }
