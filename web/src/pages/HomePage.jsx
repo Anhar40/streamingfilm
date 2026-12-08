@@ -22,6 +22,7 @@ import {
   Skeleton,
 } from '../components/common/Skeleton'
 import { MatchGrid } from '../components/football/MatchCard'
+import AdsterraAd from '../components/ads/AdsterraAd'
 
 const MatchPlayerModal = lazy(() => import('../components/football/MatchPlayerModal'))
 
@@ -155,7 +156,31 @@ export default function HomePage() {
         <HeroBanner heroes={heroes} />
       )}
 
+      <AdsterraAd
+        zoneKey="3fa33229323e9ae9d426c891765593fd"
+        src="/22/3fa33229323e9ae9d426c891765593fd"
+        format="banner"
+        height={90}
+        width={728}
+        className="my-8 flex justify-center"
+      />
+
       <SearchCard />
+
+      <AdsterraAd
+        zoneKey="353c6a47045c691ffb3452c041a16578"
+        src="/21/353c6a47045c691ffb3452c041a16578"
+        format="native"
+        eager
+        className="my-8"
+      />
+
+      <AdsterraAd
+        zoneKey="3e13d1ec738ceb28d88151f343693db4"
+        src="/14/3e13d1ec738ceb28d88151f343693db4"
+        format="native"
+        className="my-6"
+      />
 
       {continueEntries.length > 0 && (
         <section className="section-gap">
@@ -180,6 +205,15 @@ export default function HomePage() {
         )}
       </section>
 
+      <AdsterraAd
+        zoneKey="b42a509a7f46f46a332f7937c93c22d8"
+        src="/22/b42a509a7f46f46a332f7937c93c22d8"
+        format="banner"
+        height={250}
+        width={300}
+        className="my-2 flex justify-center"
+      />
+
       <section className="section-gap">
         <SectionHeader title="Popular TV Series" subtitle="Serial yang sedang populer" to="/series" />
         {home.loading && !home.data ? (
@@ -193,6 +227,15 @@ export default function HomePage() {
         )}
       </section>
 
+      <AdsterraAd
+        zoneKey="90cd6cd0244398988585862e8abbf772"
+        src="/22/90cd6cd0244398988585862e8abbf772"
+        format="banner"
+        height={160}
+        width={300}
+        className="my-2 flex justify-center"
+      />
+
       {extraSections.map((section) => (
         <section key={section.title} className="section-gap">
           <SectionHeader title={section.title} subtitle="Pilihan dari katalog Nontonin Aja" />
@@ -201,6 +244,15 @@ export default function HomePage() {
           </DeferredSection>
         </section>
       ))}
+
+      <AdsterraAd
+        zoneKey="760cf979964a753d1af8740ff1bdd09b"
+        src="/22/760cf979964a753d1af8740ff1bdd09b"
+        format="banner"
+        height={60}
+        width={468}
+        className="my-6 flex justify-center"
+      />
 
       <section ref={liveRef} className="section-gap">
         <SectionHeader

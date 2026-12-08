@@ -3,7 +3,6 @@ import Hls from 'hls.js'
 import {
   AlertTriangle,
   Check,
-  ExternalLink,
   Gauge,
   Loader2,
   Maximize,
@@ -249,8 +248,10 @@ export function VideoPlayer({
   const skipSessionRef = useRef({ dir: 0, seconds: 0, at: 0 })
   const progressRef = useRef(onProgress)
   const retryRef = useRef(onRetry)
+  const onServerErrorRef = useRef(onServerError)
   progressRef.current = onProgress
   retryRef.current = onRetry
+  onServerErrorRef.current = onServerError
 
   const [status, setStatus] = useState('loading')
   const [showSpinner, setShowSpinner] = useState(false)
@@ -283,6 +284,8 @@ export function VideoPlayer({
 
   const playing = status === 'playing'
   const activeSubtitle = subtitles.find((subtitle) => subtitle.id === selectedSubtitle)
+  const activeQuality = qualities.find((quality) => quality.id === selectedQuality)
+  const qualityLabel = activeQuality?.label || activeQuality?.quality || (qualities.length ? 'Auto' : '')
   const displayTime = scrub ? scrub.time : currentTime
   const showBigPlay = !scrub && (status === 'ready' || status === 'paused')
 
@@ -840,10 +843,10 @@ export function VideoPlayer({
     if (!src || teardownRef.current) return
     const video = videoRef.current
     if (!video) return
-    if (onServerError) {
+    if (onServerErrorRef.current) {
       setShowSpinner(false)
       setNotice('Mencoba server lain...')
-      onServerError()
+      onServerErrorRef.current()
       return
     }
     setShowSpinner(false)
@@ -933,12 +936,12 @@ export function VideoPlayer({
             hls.recoverMediaError()
             return
           }
-          if (onServerError && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          if (onServerErrorRef.current && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             fail('Stream tidak dapat dimuat melalui proxy. Mencoba server lain...')
             if (typeof setTimeout === 'function') {
-              setTimeout(() => onServerError(), 600)
+              setTimeout(() => onServerErrorRef.current?.(), 600)
             } else {
-              onServerError()
+              onServerErrorRef.current?.()
             }
           } else {
             fail(
@@ -971,7 +974,7 @@ export function VideoPlayer({
         // Ignore teardown races in older browsers.
       }
     }
-  }, [src, reloadKey, syncProgressDom, onServerError])
+  }, [src, reloadKey, syncProgressDom])
 
   useEffect(() => {
     startedRef.current = false
@@ -1438,17 +1441,6 @@ export function VideoPlayer({
                   Server Lain
                 </button>
               )}
-              {src && (
-                <a
-                  href={src}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn-ghost min-h-[42px] px-4 text-xs"
-                >
-                  <ExternalLink className="h-4 w-4" />
-                  Buka Sumber
-                </a>
-              )}
             </div>
           </div>
         )}
@@ -1658,8 +1650,19 @@ export function VideoPlayer({
               </span>
 
               <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
+                {qualities.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => openSettings('quality')}
+                    aria-label={qualityLabel ? `Kualitas video: ${qualityLabel}` : 'Pilih kualitas video'}
+                    className="flex min-h-[34px] items-center rounded-lg border border-white/15 bg-black/35 px-2 text-[10px] font-bold uppercase tracking-wide text-white/90 transition hover:border-white/30 hover:bg-black/55 sm:hidden"
+                  >
+                    {qualityLabel || 'Kualitas'}
+                  </button>
+                )}
+
                 {subtitles.length > 0 && (
-                  <span className="hidden items-center sm:flex">
+                  <span className="flex items-center">
                     <ControlButton
                       label={selectedSubtitle ? 'Matikan subtitle' : 'Pilih subtitle'}
                       active={Boolean(selectedSubtitle)}

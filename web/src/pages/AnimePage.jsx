@@ -5,6 +5,7 @@ import { useApi } from '../hooks/useApi'
 import { useSeo } from '../hooks/useSeo'
 import { getAnimeNew, getAnimeMovies, getAnimeSchedule, getAnimeList, searchAnime } from '../services/animeService'
 import { Skeleton } from '../components/common/Skeleton'
+import AdsterraAd from '../components/ads/AdsterraAd'
 
 function AnimeCard({ item, onClick }) {
   const thumb = item?.cover || item?.thumb || item?.image || item?.poster
@@ -342,10 +343,22 @@ export default function AnimePage() {
                 </button>
               ))}
             </div>
+            <AdsterraAd
+              zoneKey="3e13d1ec738ceb28d88151f343693db4"
+              src="/14/3e13d1ec738ceb28d88151f343693db4"
+              format="native"
+              className="my-6"
+            />
             {renderContent()}
           </>
         ) : (
           <div className="mt-2">
+            <AdsterraAd
+              zoneKey="3e13d1ec738ceb28d88151f343693db4"
+              src="/14/3e13d1ec738ceb28d88151f343693db4"
+              format="native"
+              className="my-6"
+            />
             {searchResource.loading && !searchResource.data ? (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
                 {Array.from({ length: 12 }).map((_, i) => (

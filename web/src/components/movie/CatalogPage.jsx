@@ -10,6 +10,7 @@ import GenreFilter from './GenreFilter'
 import { PosterRowSkeleton } from '../common/Skeleton'
 import { EmptyState, ErrorState } from '../common/States'
 import Pagination from '../common/Pagination'
+import AdsterraAd from '../ads/AdsterraAd'
 
 export function CatalogPage({
   title,
@@ -161,7 +162,21 @@ export function CatalogPage({
         />
       ) : (
         <>
+          <AdsterraAd
+            zoneKey="3e13d1ec738ceb28d88151f343693db4"
+            src="/14/3e13d1ec738ceb28d88151f343693db4"
+            format="native"
+            className="my-6"
+          />
           <MovieGrid items={data.items} />
+          <AdsterraAd
+            zoneKey="296e7f32e6c4a2970fb8738d96865c5b"
+            src="/22/296e7f32e6c4a2970fb8738d96865c5b"
+            format="banner"
+            height={50}
+            width={320}
+            className="my-6 flex justify-center"
+          />
           <Pagination
             page={data.page}
             totalPages={totalPages}

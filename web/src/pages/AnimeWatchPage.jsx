@@ -132,7 +132,6 @@ export default function AnimeWatchPage() {
               <p className="text-sm leading-relaxed text-textSecondary">{episodeInfo.description}</p>
               <div className="mt-4 flex flex-wrap gap-3 text-xs text-textTertiary">
                 <span className="rounded-full border border-white/10 px-3 py-1">Episode {episodeInfo.episode}</span>
-                <span className="rounded-full border border-white/10 px-3 py-1">Kode: {episodeInfo.url}</span>
               </div>
             </div>
           </div>

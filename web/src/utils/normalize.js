@@ -133,17 +133,17 @@ export function normalizeMatch(raw = {}, index = 0) {
 }
 
 export function normalizeFootballStream(server = {}, index = 0) {
-  const directUrl = typeof server === 'string' ? server : server.url || server.stream_url || ''
-  const proxyUrl = typeof server === 'string' ? '' : server.proxy_url || ''
-  const url = proxyUrl || directUrl
+  const payload = typeof server === 'string' ? {} : server
+  // The backend only exposes opaque proxy paths; raw provider URLs and
+  // request headers never reach the browser.
+  const url = payload.proxy_url || ''
   return {
-    id: `${index}-${url}`,
-    name: server.name || `Server ${index + 1}`,
+    id: `${index}-${url || 'stream'}`,
+    name: payload.name || `Server ${index + 1}`,
     url,
-    directUrl,
-    proxied: Boolean(proxyUrl),
-    type: (server.type || '').toLowerCase(),
-    headers: server.headers || server.header || {},
+    proxied: Boolean(payload.proxy_url),
+    type: (payload.type || '').toLowerCase(),
+    headers: {},
   }
 }
 

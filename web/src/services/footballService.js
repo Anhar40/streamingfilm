@@ -41,11 +41,12 @@ function normalizeMatchWithUrls(match, index) {
   const normalized = normalizeMatch(match, index)
   return {
     ...normalized,
-    streams: normalized.streams.map((stream) => ({
-      ...stream,
-      url: toApiUrl(stream.url),
-      directUrl: toApiUrl(stream.directUrl),
-    })),
+    streams: normalized.streams
+      .filter((stream) => stream.url)
+      .map((stream) => ({
+        ...stream,
+        url: toApiUrl(stream.url),
+      })),
   }
 }
 

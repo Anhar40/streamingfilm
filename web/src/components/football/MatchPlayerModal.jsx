@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ExternalLink, Play, ShieldAlert, Tv, X } from 'lucide-react'
+import { Play, ShieldAlert, Tv, X } from 'lucide-react'
 import { formatMatchTime } from '../../utils/format'
 import { isPlayableStream, streamKind } from '../../utils/normalize'
 import HlsVideo from '../player/HlsVideo'
@@ -26,8 +26,9 @@ export function MatchPlayerModal({ match, onClose }) {
   const canPlay = selected ? selected.type !== 'drm' && (kind === 'hls' || kind === 'video') : false
 
   const handlePlayerError = (message) => {
-    if (handledErrorForRef.current === selectedId) return
-    handledErrorForRef.current = selectedId
+    const handledKey = `${selectedId}:${playerKey}`
+    if (handledErrorForRef.current === handledKey) return
+    handledErrorForRef.current = handledKey
     const untried = streams.find(
       (s) => isPlayableStream(s) && s.type !== 'drm' && !triedIds.includes(s.id) && s.id !== selectedId
     )
@@ -56,7 +57,7 @@ export function MatchPlayerModal({ match, onClose }) {
   useEffect(() => {
     setPlayerError('')
     handledErrorForRef.current = ''
-  }, [selectedId])
+  }, [selectedId, playerKey])
 
   if (!match) return null
 
@@ -97,12 +98,12 @@ export function MatchPlayerModal({ match, onClose }) {
             <HlsVideo
               key={`${selected.id}-${playerKey}`}
               src={selected.url}
-              className="aspect-video max-h-[58vh] w-full bg-black object-contain"
+              className="h-[70dvh] w-full bg-black object-contain sm:h-auto sm:aspect-video sm:max-h-[58vh]"
               autoPlay
               onError={handlePlayerError}
             />
           ) : (
-            <div className="flex aspect-video max-h-[58vh] w-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <div className="flex h-[70dvh] w-full flex-col items-center justify-center gap-3 bg-black px-6 text-center sm:h-auto sm:max-h-[58vh] sm:aspect-video">
               <span className="flex h-14 w-14 items-center justify-center rounded-full border border-white/10 bg-white/[0.045] text-textTertiary">
                 <ShieldAlert className="h-7 w-7" />
               </span>
@@ -116,15 +117,10 @@ export function MatchPlayerModal({ match, onClose }) {
                   : 'Belum ada sumber video untuk pertandingan ini.'}
               </p>
               {selected && kind === 'page' && (
-                <a
-                  href={selected.directUrl || selected.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn-secondary"
-                >
-                  <ExternalLink className="h-4 w-4" />
-                  Buka Halaman
-                </a>
+                <p className="max-w-md text-[11px] leading-relaxed text-textTertiary">
+                  Arena sumber ini hanya bisa dibuka di aplikasi pihak ketiga, sehingga tidak
+                  ditampilkan di sini.
+                </p>
               )}
             </div>
           )}
@@ -144,15 +140,6 @@ export function MatchPlayerModal({ match, onClose }) {
               >
                 Coba lagi
               </button>
-              <a
-                href={selected?.directUrl || selected?.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-full bg-accent px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-accentHover"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                Buka Stream
-              </a>
             </div>
           </div>
         )}

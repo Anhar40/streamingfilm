@@ -10,6 +10,7 @@ import { MatchSkeleton } from '../components/common/Skeleton'
 import { MatchGrid } from '../components/football/MatchCard'
 import { LeagueList } from '../components/football/LeagueList'
 import Pagination from '../components/common/Pagination'
+import AdsterraAd from '../components/ads/AdsterraAd'
 
 const MatchPlayerModal = lazy(() => import('../components/football/MatchPlayerModal'))
 
@@ -256,6 +257,13 @@ export default function FootballPage() {
           </button>
         ))}
       </div>
+
+      <AdsterraAd
+        zoneKey="3e13d1ec738ceb28d88151f343693db4"
+        src="/14/3e13d1ec738ceb28d88151f343693db4"
+        format="native"
+        className="my-6"
+      />
 
       {tab === 'live' && (
         <MatchesPanel

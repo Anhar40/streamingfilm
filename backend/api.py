@@ -1714,33 +1714,43 @@ class FootballEngine:
                 url = server.get("url") or server.get("stream_url")
                 if not url:
                     continue
-                stream = {
-                    "name": server.get("name") or f"Server {idx}",
-                    "url": url,
-                    "type": server.get("type"),
-                    "headers": server.get("header") or {},
-                }
+                name = server.get("name") or f"Server {idx}"
+                stream_type = server.get("type")
+                headers = server.get("header") or {}
             elif isinstance(server, str):
-                stream = {"name": f"Server {idx}", "url": server, "type": None, "headers": {}}
+                url = server
+                name = f"Server {idx}"
+                stream_type = None
+                headers = {}
             else:
                 continue
 
-            kind = _classify_stream_url(stream["url"], stream.get("type"))
-            if kind in {"hls", "video"} and str(stream.get("type") or "").lower() != "drm":
-                try:
-                    token = stream_proxy.create_source(
-                        stream["url"],
-                        stream.get("headers"),
-                        kind=kind,
-                        allowed_suffixes=(),
-                        reuse=True,
-                    )
-                except ValueError:
-                    pass
-                else:
-                    stream["proxy_url"] = stream_proxy.proxy_path(token, kind, stream["url"])
-            streams.append(stream)
-        return {**match, "streams": streams}
+            kind = _classify_stream_url(url, stream_type)
+            if kind not in {"hls", "video"} or str(stream_type or "").lower() == "drm":
+                # Page/DASH/DRM sources stay private: only proxied playable
+                # streams are exposed so raw provider URLs never reach clients.
+                continue
+            try:
+                token = stream_proxy.create_source(
+                    url,
+                    headers,
+                    kind=kind,
+                    allowed_suffixes=(),
+                    reuse=True,
+                )
+            except ValueError:
+                continue
+            streams.append(
+                {
+                    "name": name,
+                    "type": stream_type,
+                    "proxy_url": stream_proxy.proxy_path(token, kind, url),
+                }
+            )
+        # Never echo the upstream "servers" array back: it carries raw
+        # provider URLs and request headers meant for the backend only.
+        payload = {key: value for key, value in match.items() if key != "servers"}
+        return {**payload, "streams": streams}
 
     def get_matches(self, page: int = 1, status: Optional[str] = None, date: Optional[str] = None, direct: bool = False) -> Dict[str, Any]:
         params: Dict[str, Any] = {"page": page}
@@ -3758,8 +3768,13 @@ async def get_playback(
     )
     safe_streams = []
     for stream in streams:
+        # Provider names embed CDN hostnames ("Web CDN (cdn.example.com)").
+        # Strip parenthetical details so the response never reveals where the
+        # stream is coming from while keeping the generic source label.
+        raw_source = str(stream.get("source") or "")
+        safe_source = re.sub(r"\s*\([^)]*\)", "", raw_source).strip() or "Server"
         item = {
-            "source": stream.get("source") or "",
+            "source": safe_source,
             "format": stream.get("format") or "",
             "quality": stream.get("quality") or "",
             "quality_value": int(stream.get("quality_value") or 0),
@@ -3846,12 +3861,39 @@ async def get_captions(
         season=se,
         episode=ep,
     )
+    # Subtitle files live on provider CDNs. Route them through the same opaque
+    # proxy so the browser never sees the upstream subtitle URL.
+    safe_subs = []
+    for sub in subs or []:
+        if not isinstance(sub, dict):
+            continue
+        upstream = str(sub.get("url") or "")
+        if not upstream.lower().startswith(("http://", "https://")):
+            continue
+        try:
+            token = stream_proxy.create_source(
+                upstream,
+                None,
+                kind="video",
+                reuse=True,
+            )
+        except ValueError:
+            continue
+        safe_subs.append(
+            {
+                "id": str(sub.get("id") or ""),
+                "language": sub.get("language") or "English",
+                "code": sub.get("code") or "",
+                "size": sub.get("size"),
+                "url": stream_proxy.proxy_path(token, "video", upstream),
+            }
+        )
     return {
         "subject_id": subject_id,
         "season": se,
         "episode": ep,
-        "count": len(subs),
-        "captions": subs,
+        "count": len(safe_subs),
+        "captions": safe_subs,
     }
 
 

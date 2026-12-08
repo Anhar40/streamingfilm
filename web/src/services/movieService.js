@@ -100,6 +100,6 @@ export async function getCaptions(subjectId, { season = 0, episode = 0, streamId
       id: String(caption.id || caption.url),
       language: caption.language || 'Unknown',
       code: caption.code || '',
-      url: caption.url,
+      url: toApiUrl(caption.url),
     }))
 }
