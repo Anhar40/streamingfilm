@@ -93,6 +93,22 @@ function adjacentEpisode(seasons, season, episode, direction) {
   return previous ? { season: previous.season, episode: previous.episodeCount } : null
 }
 
+function pickCaption(captions, excludeIds = []) {
+  const exclude = new Set(excludeIds)
+  const candidates = captions.filter((caption) => caption?.id && !exclude.has(caption.id))
+  if (!candidates.length) return null
+  return (
+    candidates.find(
+      (caption) => /ind/i.test(caption.language || '') || /^id$/i.test(caption.code || ''),
+    ) ||
+    candidates.find(
+      (caption) =>
+        /english/i.test(caption.language || '') || /^en$/i.test(caption.code || ''),
+    ) ||
+    candidates[0]
+  )
+}
+
 export default function PlayerPage() {
   const { type, subjectId } = useParams()
   const [searchParams] = useSearchParams()
@@ -104,13 +120,18 @@ export default function PlayerPage() {
 
   const [selectedQuality, setSelectedQuality] = useState('')
   const [selectedSource, setSelectedSource] = useState('')
-  const [selectedSubtitle, setSelectedSubtitle] = useState('id')
+  const [selectedSubtitle, setSelectedSubtitle] = useState('')
   const [subtitleTrack, setSubtitleTrack] = useState({ id: '', url: '' })
   const [subtitleLoading, setSubtitleLoading] = useState(false)
   const [subtitleError, setSubtitleError] = useState('')
+  const [subtitleNotice, setSubtitleNotice] = useState('')
+  const [failedSubtitles, setFailedSubtitles] = useState([])
   const [startTime, setStartTime] = useState(0)
   const [ended, setEnded] = useState(false)
   const lastSavedRef = useRef(0)
+  const autoSubtitleRef = useRef('')
+  const subtitleTokenRetryRef = useRef('')
+  const sourceFailuresRef = useRef(0)
 
   const detail = useApi(
     `detail:${subjectId}`,
@@ -155,6 +176,7 @@ export default function PlayerPage() {
   )
   const qualities = useMemo(() => buildQualities(streams), [streams])
   const captions = useMemo(() => captionsResource.data || [], [captionsResource.data])
+  const retryCaptions = captionsResource.retry
   const seasons = useMemo(() => episodesResource.data || [], [episodesResource.data])
 
   const currentQuality = useMemo(
@@ -178,14 +200,27 @@ export default function PlayerPage() {
 
   const goToNextSource = () => {
     if (currentSources.length < 2) return
+    // Stop automatic server hopping once every source has failed twice; the
+    // player then shows the error instead of reloading forever.
+    if (sourceFailuresRef.current >= currentSources.length * 2) {
+      sourceFailuresRef.current = 0
+      return
+    }
+    sourceFailuresRef.current += 1
     const index = currentSources.findIndex((source) => source.id === currentSource?.id)
     const next = currentSources[(index + 1) % currentSources.length]
     if (next) setSelectedSource(next.id)
   }
 
   const changeQuality = (qualityId) => {
+    sourceFailuresRef.current = 0
     setSelectedQuality(qualityId)
     setSelectedSource('')
+  }
+
+  const changeSource = (sourceId) => {
+    sourceFailuresRef.current = 0
+    setSelectedSource(sourceId)
   }
 
   useEffect(() => {
@@ -219,7 +254,13 @@ export default function PlayerPage() {
   useEffect(() => {
     setSubtitleTrack({ id: '', url: '' })
     setSubtitleError('')
+    setSubtitleNotice('')
     setSubtitleLoading(false)
+    setFailedSubtitles([])
+    setSelectedSubtitle('')
+    autoSubtitleRef.current = ''
+    subtitleTokenRetryRef.current = ''
+    sourceFailuresRef.current = 0
     setEnded(false)
     lastSavedRef.current = 0
 
@@ -241,6 +282,15 @@ export default function PlayerPage() {
   }, [subjectId, type, season, episode])
 
   useEffect(() => {
+    if (!captions.length) return
+    const titleKey = `${subjectId}-${season}-${episode}`
+    if (autoSubtitleRef.current === titleKey) return
+    autoSubtitleRef.current = titleKey
+    const best = pickCaption(captions)
+    if (best) setSelectedSubtitle(best.id)
+  }, [captions, subjectId, season, episode])
+
+  useEffect(() => {
     if (!selectedSubtitle) {
       setSubtitleTrack((current) => (current.url ? { id: '', url: '' } : current))
       setSubtitleLoading(false)
@@ -249,14 +299,28 @@ export default function PlayerPage() {
     }
     const caption = captions.find((item) => item.id === selectedSubtitle)
     if (!caption) {
-      const ind = captions.find((c) => /ind/i.test(c.language || ''))
-      if (ind && ind.id !== selectedSubtitle) {
-        setSelectedSubtitle(ind.id)
+      // The selected id is stale (title/episode changed or captions refreshed).
+      const best = pickCaption(captions)
+      if (best && best.id !== selectedSubtitle) {
+        setSelectedSubtitle(best.id)
         return undefined
       }
       setSubtitleTrack({ id: '', url: '' })
       setSubtitleLoading(false)
-      setSubtitleError('')
+      return undefined
+    }
+    if (failedSubtitles.includes(caption.id)) {
+      // This track failed to load: fall back to the next working language.
+      const next = pickCaption(captions, failedSubtitles)
+      if (next && next.id !== caption.id) {
+        setSelectedSubtitle(next.id)
+        return undefined
+      }
+      setSelectedSubtitle('')
+      setSubtitleTrack({ id: '', url: '' })
+      setSubtitleLoading(false)
+      setSubtitleNotice('')
+      setSubtitleError('Subtitle tidak dapat dimuat untuk judul ini.')
       return undefined
     }
 
@@ -273,12 +337,23 @@ export default function PlayerPage() {
         }
         objectUrl = url
         setSubtitleTrack({ id: caption.id, url })
+        setSubtitleNotice('')
       })
       .catch((error) => {
-        if (!controller.signal.aborted) {
-          setSubtitleError(error.message || 'Gagal memuat subtitle')
+        if (controller.signal.aborted) return
+        // An expired proxy token is recoverable: re-fetch the caption list so
+        // the title gets fresh opaque URLs, then retry the same track once.
+        if (error?.code === 'TOKEN' && subtitleTokenRetryRef.current !== caption.id) {
+          subtitleTokenRetryRef.current = caption.id
           setSubtitleTrack({ id: '', url: '' })
+          retryCaptions()
+          return
         }
+        setSubtitleTrack({ id: '', url: '' })
+        setFailedSubtitles((previous) =>
+          previous.includes(caption.id) ? previous : [...previous, caption.id],
+        )
+        setSubtitleNotice(`Subtitle ${caption.language} tidak tersedia, mencoba track lain...`)
       })
       .finally(() => {
         if (!controller.signal.aborted) setSubtitleLoading(false)
@@ -288,7 +363,21 @@ export default function PlayerPage() {
       controller.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [selectedSubtitle, captions])
+  }, [selectedSubtitle, captions, failedSubtitles, retryCaptions])
+
+  const handleSubtitleChange = useCallback((id) => {
+    subtitleTokenRetryRef.current = ''
+    setSubtitleError('')
+    setSubtitleNotice('')
+    if (!id) {
+      setSubtitleTrack({ id: '', url: '' })
+      setSelectedSubtitle('')
+      return
+    }
+    // An explicit choice retries a track that previously failed.
+    setFailedSubtitles((previous) => previous.filter((item) => item !== id))
+    setSelectedSubtitle(id)
+  }, [])
 
   const previousEpisode = isSeries ? adjacentEpisode(seasons, season, episode, -1) : null
   const nextEpisode = isSeries ? adjacentEpisode(seasons, season, episode, 1) : null
@@ -431,13 +520,14 @@ export default function PlayerPage() {
             onQualityChange={changeQuality}
             sources={currentSources}
             selectedSource={currentSource?.id || ''}
-            onSourceChange={setSelectedSource}
+            onSourceChange={changeSource}
             subtitles={subtitleOptions}
             selectedSubtitle={selectedSubtitle}
-            onSubtitleChange={setSelectedSubtitle}
+            onSubtitleChange={handleSubtitleChange}
             subtitleTrackUrl={subtitleTrack.url}
             subtitleLoading={subtitleLoading}
             subtitleError={subtitleError}
+            subtitleActive={Boolean(subtitleTrack.url) && subtitleTrack.id === selectedSubtitle}
             onProgress={handleProgress}
             onEnded={() => setEnded(true)}
             onNextSource={currentSources.length > 1 ? goToNextSource : undefined}
@@ -454,6 +544,21 @@ export default function PlayerPage() {
                 : undefined
             }
           />
+
+          {(subtitleNotice || subtitleError) && captions.length > 0 && (
+            <div
+              role="status"
+              className={`mt-3 rounded-xl border p-3 text-xs leading-relaxed ${
+                subtitleError
+                  ? 'border-amber-500/20 bg-amber-500/[0.07] text-amber-200/90'
+                  : 'border-white/10 bg-white/[0.04] text-textSecondary'
+              }`}
+            >
+              {subtitleError
+                ? `Subtitle: ${subtitleError}`
+                : subtitleNotice}
+            </div>
+          )}
 
           {isShortSource && (
             <div className="mt-3 rounded-xl border border-amber-500/20 bg-amber-500/[0.07] p-3 text-xs leading-relaxed text-amber-200/90">

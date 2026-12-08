@@ -207,6 +207,7 @@ export function VideoPlayer({
   subtitleTrackUrl = '',
   subtitleLoading = false,
   subtitleError = '',
+  subtitleActive = null,
   onProgress,
   onEnded,
   onNextSource,
@@ -252,6 +253,10 @@ export function VideoPlayer({
   progressRef.current = onProgress
   retryRef.current = onRetry
   onServerErrorRef.current = onServerError
+  // Tracks the last `src` we already refreshed tokens for. A proxied URL that
+  // returns 404 usually means the per-instance proxy token is gone, so one
+  // playback refresh per source is worth trying before declaring it dead.
+  const tokenRetrySrcRef = useRef('')
 
   const [status, setStatus] = useState('loading')
   const [showSpinner, setShowSpinner] = useState(false)
@@ -284,6 +289,10 @@ export function VideoPlayer({
 
   const playing = status === 'playing'
   const activeSubtitle = subtitles.find((subtitle) => subtitle.id === selectedSubtitle)
+  const subtitleEnabled =
+    subtitleActive === null || subtitleActive === undefined
+      ? Boolean(selectedSubtitle)
+      : Boolean(subtitleActive)
   const activeQuality = qualities.find((quality) => quality.id === selectedQuality)
   const qualityLabel = activeQuality?.label || activeQuality?.quality || (qualities.length ? 'Auto' : '')
   const displayTime = scrub ? scrub.time : currentTime
@@ -556,6 +565,14 @@ export function VideoPlayer({
     return clamp((event.clientX - rect.left) / rect.width, 0, 1)
   }
 
+  const scrubPreviewTime = (ratio) => {
+    const video = videoRef.current
+    if (!video) return 0
+    const { start, span } = getTimeline(video)
+    if (span <= 0) return 0
+    return start + clamp(ratio, 0, 1) * span
+  }
+
   const handleSeekPointerDown = (event) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return
     const video = videoRef.current
@@ -572,14 +589,17 @@ export function VideoPlayer({
       wasPlaying,
       startX: event.clientX,
       moved: false,
+      ratio,
     }
     try {
       event.currentTarget.setPointerCapture(event.pointerId)
     } catch {
       // Pointer capture is a progressive enhancement.
     }
-    const target = seekToRatio(ratio)
-    setScrub({ ratio, time: target === null ? 0 : target })
+    // Preview only. Committing a seek on every pointermove aborts and restarts
+    // a proxied request per pixel, which can drop the stream (or hit the
+    // upstream rate limit). The real seek happens once in finishScrub.
+    setScrub({ ratio, time: scrubPreviewTime(ratio) })
     setHover(null)
     setControlsVisible(true)
     clearTimeout(controlsTimerRef.current)
@@ -595,8 +615,8 @@ export function VideoPlayer({
           videoRef.current.pause()
         }
       }
-      const target = seekToRatio(ratio)
-      setScrub({ ratio, time: target === null ? 0 : target })
+      activeScrub.ratio = ratio
+      setScrub({ ratio, time: scrubPreviewTime(ratio) })
       return
     }
     if (event.pointerType !== 'mouse') return
@@ -615,6 +635,7 @@ export function VideoPlayer({
     scrubRef.current = null
     isScrubbingRef.current = false
     setScrub(null)
+    seekToRatio(activeScrub.ratio)
     const video = videoRef.current
     if (video && activeScrub.wasPlaying) {
       let promise
@@ -741,6 +762,7 @@ export function VideoPlayer({
     const now = Date.now()
     if (now - retryGuardRef.current < 1200) return
     retryGuardRef.current = now
+    tokenRetrySrcRef.current = ''
     setErrorMessage('')
     setStatus('loading')
     setShowSpinner(true)
@@ -839,10 +861,29 @@ export function VideoPlayer({
     progressRef.current?.(time, Number.isFinite(video.duration) ? video.duration : 0)
   }
 
+  const recoverProxyToken = useCallback(() => {
+    if (!src || !retryRef.current) return false
+    if (tokenRetrySrcRef.current === src) return false
+    tokenRetrySrcRef.current = src
+    setErrorMessage('')
+    setStatus('loading')
+    setShowSpinner(true)
+    setReloadKey((value) => value + 1)
+    retryRef.current()
+    return true
+  }, [src])
+
   const handleVideoError = () => {
     if (!src || teardownRef.current) return
     const video = videoRef.current
     if (!video) return
+    // A proxied URL can 404 when its per-instance token is missing (common on
+    // serverless). Refresh playback once for the current source before
+    // treating it as dead.
+    if (recoverProxyToken()) {
+      setNotice('Menyegarkan sumber...')
+      return
+    }
     if (onServerErrorRef.current) {
       setShowSpinner(false)
       setNotice('Mencoba server lain...')
@@ -925,6 +966,11 @@ export function VideoPlayer({
         hls.attachMedia(video)
         hls.on(Hls.Events.ERROR, (_event, data) => {
           if (!data.fatal) return
+          const isTokenError =
+            data.type === Hls.ErrorTypes.NETWORK_ERROR && data.response?.code === 404
+          if (isTokenError && recoverProxyToken()) {
+            return
+          }
           const canRecover = hlsRecoveryRef.current < 2
           if (canRecover && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             hlsRecoveryRef.current += 1
@@ -974,7 +1020,7 @@ export function VideoPlayer({
         // Ignore teardown races in older browsers.
       }
     }
-  }, [src, reloadKey, syncProgressDom])
+  }, [src, reloadKey, syncProgressDom, recoverProxyToken])
 
   useEffect(() => {
     startedRef.current = false
@@ -1664,8 +1710,14 @@ export function VideoPlayer({
                 {subtitles.length > 0 && (
                   <span className="flex items-center">
                     <ControlButton
-                      label={selectedSubtitle ? 'Matikan subtitle' : 'Pilih subtitle'}
-                      active={Boolean(selectedSubtitle)}
+                      label={
+                        subtitleEnabled
+                          ? 'Matikan subtitle'
+                          : subtitleLoading
+                            ? 'Subtitle sedang dimuat'
+                            : 'Pilih subtitle'
+                      }
+                      active={subtitleEnabled}
                       onClick={() => {
                         if (selectedSubtitle) onSubtitleChange?.('')
                         else openSettings('subtitle')
@@ -1703,7 +1755,7 @@ export function VideoPlayer({
                       <div
                         role="dialog"
                         aria-label="Pengaturan pemutar"
-                        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] z-50 max-h-[70vh] overflow-hidden rounded-2xl border border-white/10 bg-[#111]/95 text-white shadow-2xl backdrop-blur-xl sm:absolute sm:inset-x-auto sm:bottom-full sm:right-0 sm:mb-2 sm:max-h-[min(55vh,22rem)] sm:w-[20rem]"
+                        className="fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-50 max-h-[calc(100dvh-9rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#111]/95 text-white shadow-2xl backdrop-blur-xl sm:absolute sm:inset-x-auto sm:bottom-full sm:right-0 sm:mb-2 sm:max-h-[min(55vh,22rem)] sm:w-[20rem]"
                       >
                         <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2.5">
                           <p className="text-xs font-semibold">Pengaturan pemutar</p>
@@ -1736,7 +1788,7 @@ export function VideoPlayer({
                           ))}
                         </div>
 
-                        <div className="max-h-[42vh] overflow-y-auto p-3 sm:max-h-[16rem]">
+                        <div className="max-h-[min(42dvh,18rem)] overflow-y-auto p-3 sm:max-h-[16rem]">
                           {settingsTab === 'quality' && (
                             <div>
                               {qualities.length > 0 ? (

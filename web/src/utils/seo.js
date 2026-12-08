@@ -1,5 +1,5 @@
 const SITE_NAME = 'Nontonin Aja'
-const SITE_URL = 'https://nontonin-one.vercel.app'
+const SITE_URL = 'https://tontonin-aja.vercel.app'
 const DEFAULT_TITLE = 'Nontonin Aja — Nonton Film, Serial TV, Anime & Bola Live'
 const DEFAULT_DESCRIPTION =
   'Nontonin Aja adalah tempat nonton film, serial TV, anime, dan pertandingan sepak bola live. Katalog lengkap, pemutar cepat, subtitle, dan kualitas hingga 1080p.'
