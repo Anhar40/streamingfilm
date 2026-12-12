@@ -220,6 +220,7 @@ export function VideoPlayer({
   onNextSource,
   onRetry,
   onServerError,
+  onSlowNetwork,
   episodeNavigation,
 }) {
   const videoRef = useRef(null)
@@ -239,6 +240,12 @@ export function VideoPlayer({
   const lastSecondRef = useRef(-1)
   const resumeAfterSwapRef = useRef(false)
   const endedFiredRef = useRef(false)
+  // Stall watchdog for slow networks: if buffering lasts too long we ask the
+  // page to drop to a lower quality and nudge the media element to retry the
+  // current byte range instead of waiting forever.
+  const onSlowNetworkRef = useRef(onSlowNetwork)
+  const stallTimerRef = useRef(0)
+  const stallRecoveredRef = useRef(0)
 
   const controlsTimerRef = useRef(0)
   const cueTimerRef = useRef(0)
@@ -260,6 +267,7 @@ export function VideoPlayer({
   progressRef.current = onProgress
   retryRef.current = onRetry
   onServerErrorRef.current = onServerError
+  onSlowNetworkRef.current = onSlowNetwork
   // Tracks the last `src` we already refreshed tokens for. A proxied URL that
   // returns 404 usually means the per-instance proxy token is gone, so one
   // playback refresh per source is worth trying before declaring it dead.
@@ -893,6 +901,42 @@ export function VideoPlayer({
     return true
   }, [src])
 
+  const clearStallWatch = () => {
+    if (stallTimerRef.current) {
+      clearTimeout(stallTimerRef.current)
+      stallTimerRef.current = 0
+    }
+  }
+
+  const startStallWatch = () => {
+    const video = videoRef.current
+    if (!video || video.paused) return
+    if (stallTimerRef.current) return
+    stallTimerRef.current = setTimeout(() => {
+      stallTimerRef.current = 0
+      const current = videoRef.current
+      if (!current || current.paused) return
+      // Ask the page to drop to a lighter quality; it is a no-op when the
+      // lowest quality is already active or the user picked one manually.
+      onSlowNetworkRef.current?.()
+      const now = Date.now()
+      if (now - stallRecoveredRef.current < 60000) return
+      stallRecoveredRef.current = now
+      // Re-request the byte range we are stuck on. Cheap, and it usually
+      // unsticks progressive MP4 playback without a full reload.
+      const at = lastTimeRef.current || current.currentTime || 0
+      try {
+        current.currentTime = at
+        const promise = current.play()
+        if (promise?.catch) promise.catch(() => {})
+      } catch {
+        // Ignore: a quality swap will recover the stream anyway.
+      }
+    }, 9000)
+  }
+
+  useEffect(() => () => clearStallWatch(), [])
+
   const isRateLimitedCode = (code) => code === 429 || code === 503
   const triggerRateLimitCooldown = (seconds = 20) => {
     const until = Date.now() + Math.max(5, seconds) * 1000
@@ -995,6 +1039,9 @@ export function VideoPlayer({
     teardownRef.current = false
     hlsRecoveryRef.current = 0
     endedFiredRef.current = false
+    // A new source invalidates any pending stall watchdog from the old one.
+    clearStallWatch()
+    stallRecoveredRef.current = 0
     setErrorMessage('')
     setStatus('loading')
     setShowSpinner(false)
@@ -1023,8 +1070,22 @@ export function VideoPlayer({
           enableWorker: true,
           lowLatencyMode: false,
           backBufferLength: 60,
-          maxBufferLength: 30,
+          maxBufferLength: 45,
+          maxMaxBufferLength: 90,
+          maxBufferSize: 60 * 1000 * 1000,
           capLevelToPlayerSize: true,
+          // Conservative ABR: prefer a stable stream over aggressive upshifts,
+          // which is what drops quality on weak/mobile networks.
+          abrBandWidthFactor: 0.8,
+          abrBandWidthUpFactor: 0.7,
+          // More patient retries so brief packet loss does not end playback.
+          fragLoadingMaxRetry: 4,
+          manifestLoadingMaxRetry: 4,
+          levelLoadingMaxRetry: 4,
+          fragLoadingRetryDelay: 800,
+          fragLoadingMaxRetryTimeout: 12000,
+          manifestLoadingMaxRetryTimeout: 12000,
+          levelLoadingMaxRetryTimeout: 12000,
         })
         hlsRef.current = hls
         hls.loadSource(src)
@@ -1103,6 +1164,37 @@ export function VideoPlayer({
     lastSecondRef.current = -1
     endedFiredRef.current = false
   }, [startKey])
+
+  // Flaky mobile networks often come back after a drop; resume playback or
+  // retry the failed source as soon as the browser reports a connection again.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const handleOnline = () => {
+      const video = videoRef.current
+      if (!video) return
+      if (status === 'error') {
+        handleRetry()
+        return
+      }
+      if (video.paused) return
+      if (hlsRef.current) {
+        hlsRef.current.startLoad()
+        return
+      }
+      if (video.readyState < 3) {
+        const at = lastTimeRef.current || video.currentTime || 0
+        try {
+          video.currentTime = at
+          const promise = video.play()
+          if (promise?.catch) promise.catch(() => {})
+        } catch {
+          // Ignore: the user can still press play manually.
+        }
+      }
+    }
+    window.addEventListener('online', handleOnline)
+    return () => window.removeEventListener('online', handleOnline)
+  }, [status])
 
   /* Smooth seek bar while playing without per-frame React renders. */
   useEffect(() => {
@@ -1403,7 +1495,7 @@ export function VideoPlayer({
           poster={poster}
           playsInline
           {...{ 'webkit-playsinline': 'true' }}
-          preload="metadata"
+          preload="auto"
           aria-label={title ? `Video ${title}` : 'Video'}
           className="absolute inset-0 h-full w-full bg-black object-contain"
           style={{ touchAction: 'none' }}
@@ -1418,15 +1510,18 @@ export function VideoPlayer({
             setCurrentTime(time)
             syncProgressDom(time)
             refreshBuffered()
+            startStallWatch()
           }}
           onPlay={() => setStatus('playing')}
           onPlaying={() => {
             setStatus('playing')
+            clearStallWatch()
             refreshBuffered()
           }}
           onPause={() => {
             const video = videoRef.current
             if (!video) return
+            clearStallWatch()
             if (video.ended) {
               setStatus('ended')
               return
@@ -1435,14 +1530,21 @@ export function VideoPlayer({
             setStatus('paused')
           }}
           onWaiting={() => {
-            if (videoRef.current && !videoRef.current.paused) setStatus('buffering')
+            if (videoRef.current && !videoRef.current.paused) {
+              setStatus('buffering')
+              startStallWatch()
+            }
           }}
           onStalled={() => {
-            if (videoRef.current && !videoRef.current.paused) setStatus('buffering')
+            if (videoRef.current && !videoRef.current.paused) {
+              setStatus('buffering')
+              startStallWatch()
+            }
           }}
           onCanPlay={() => {
             const video = videoRef.current
             if (!video) return
+            clearStallWatch()
             setStatus((current) => {
               if (current === 'loading') return video.paused ? 'ready' : 'playing'
               if (current === 'buffering' && !video.paused) return 'playing'

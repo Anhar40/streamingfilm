@@ -65,6 +65,7 @@ function buildQualities(streams) {
       groups.set(bucket, {
         id: `quality:${bucket}`,
         label: stream.quality || `${stream.qualityValue}p`,
+        value: Number(stream.qualityValue) || 0,
         sources: [],
       })
     }
@@ -79,6 +80,49 @@ function buildQualities(streams) {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// Network-aware quality selection
+// ---------------------------------------------------------------------------
+function networkHint() {
+  if (typeof navigator === 'undefined') return null
+  const conn =
+    navigator.connection || navigator.mozConnection || navigator.webkitConnection || null
+  if (!conn) return null
+  const downlink = Number(conn.downlink)
+  return {
+    effectiveType: String(conn.effectiveType || '').toLowerCase(),
+    downlink: Number.isFinite(downlink) && downlink > 0 ? downlink : null,
+    saveData: Boolean(conn.saveData),
+  }
+}
+
+function targetQualityForNetwork(hint) {
+  if (!hint) return null
+  if (hint.saveData) return 480
+  if (hint.effectiveType === 'slow-2g' || hint.effectiveType === '2g') return 360
+  if (hint.effectiveType === '3g') return 480
+  // `effectiveType` is coarser but far more reliable than `downlink`, so it
+  // wins when present. The byte-rate hint is only used as a fallback.
+  if (hint.effectiveType === '4g') return 1080
+  if (hint.downlink !== null) {
+    if (hint.downlink <= 0.7) return 360
+    if (hint.downlink <= 1.6) return 480
+    if (hint.downlink <= 3.5) return 720
+    return 1080
+  }
+  return null
+}
+
+// Picks the best quality that still streams comfortably on the current network.
+function pickNetworkQuality(qualities) {
+  if (!qualities.length) return ''
+  const target = targetQualityForNetwork(networkHint())
+  if (!target) return qualities[0].id
+  const ascending = [...qualities].sort((a, b) => (a.value || 0) - (b.value || 0))
+  const fitting = ascending.filter((quality) => (quality.value || 0) <= target)
+  return (fitting[fitting.length - 1] || ascending[0]).id
+}
 
 function adjacentEpisode(seasons, season, episode, direction) {
   if (!seasons.length) return null
@@ -144,6 +188,7 @@ export default function PlayerPage() {
   const [audioStreams, setAudioStreams] = useState([])
   const [audioLoading, setAudioLoading] = useState(false)
   const [audioError, setAudioError] = useState('')
+  const [qualityNotice, setQualityNotice] = useState('')
   const [startTime, setStartTime] = useState(0)
   const playbackPositionRef = useRef(0)
   const [ended, setEnded] = useState(false)
@@ -154,6 +199,8 @@ export default function PlayerPage() {
   const subtitleTokenRetryRef = useRef('')
   const sourceFailuresRef = useRef(0)
   const lastSourceSwitchRef = useRef(0)
+  const qualityManualRef = useRef(false)
+  const lastQualityDropRef = useRef(0)
   const audioTracksRef = useRef([])
   const audioSwitchIdRef = useRef(0)
 
@@ -251,15 +298,44 @@ export default function PlayerPage() {
   }
 
   const changeQuality = (qualityId) => {
+    qualityManualRef.current = true
     sourceFailuresRef.current = 0
-    setSelectedQuality(qualityId)
     setSelectedSource('')
+    setSelectedQuality(qualityId)
+    setQualityNotice('')
   }
 
   const changeSource = (sourceId) => {
     sourceFailuresRef.current = 0
     setSelectedSource(sourceId)
   }
+
+  // Called by the player when buffering drags on. Moves one step down the
+  // quality list (which is sorted best-first) unless the user picked a
+  // quality manually.
+  const handleSlowNetwork = useCallback(() => {
+    if (qualityManualRef.current) return
+    if (!qualities.length) return
+    const now = Date.now()
+    if (now - lastQualityDropRef.current < 25000) return
+    const index = qualities.findIndex((quality) => quality.id === selectedQuality)
+    if (index < 0 || index >= qualities.length - 1) {
+      setQualityNotice('Jaringan terdeteksi lambat. Jika masih tersendat, coba turunkan kualitas manual.')
+      return
+    }
+    lastQualityDropRef.current = now
+    const next = qualities[index + 1]
+    sourceFailuresRef.current = 0
+    setSelectedSource('')
+    setSelectedQuality(next.id)
+    setQualityNotice(`Jaringan lambat: kualitas diturunkan otomatis ke ${next.label} agar pemutaran lancar.`)
+  }, [qualities, selectedQuality])
+
+  useEffect(() => {
+    if (!qualityNotice) return undefined
+    const timer = setTimeout(() => setQualityNotice(''), 8000)
+    return () => clearTimeout(timer)
+  }, [qualityNotice])
 
   useEffect(() => {
     if (!qualities.length) {
@@ -270,16 +346,35 @@ export default function PlayerPage() {
       if (qualities.some((quality) => quality.id === selectedQuality)) {
         return
       }
+      // Keep the same label across source/episode changes; otherwise fall back
+      // to a network-appropriate quality instead of always the heaviest file.
       const current = qualities.find((q) => q.label === currentQuality?.label)
       if (current) {
         setSelectedQuality(current.id)
         return
       }
-      setSelectedQuality(qualities[0].id)
+      setSelectedQuality(pickNetworkQuality(qualities))
       return
     }
-    setSelectedQuality(qualities[0].id)
+    setSelectedQuality(pickNetworkQuality(qualities))
   }, [qualities, selectedQuality, currentQuality?.label])
+
+  // React to network upgrades/downgrades (Chrome/Android expose this) without
+  // touching a quality the user chose by hand.
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return undefined
+    const conn =
+      navigator.connection || navigator.mozConnection || navigator.webkitConnection
+    if (!conn?.addEventListener) return undefined
+    const onConnectionChange = () => {
+      if (qualityManualRef.current) return
+      if (!qualities.length) return
+      const next = pickNetworkQuality(qualities)
+      if (next && next !== selectedQuality) setSelectedQuality(next)
+    }
+    conn.addEventListener('change', onConnectionChange)
+    return () => conn.removeEventListener('change', onConnectionChange)
+  }, [qualities, selectedQuality])
 
   useEffect(() => {
     if (!currentSources.length) return
@@ -302,7 +397,10 @@ export default function PlayerPage() {
     setEnded(false)
     lastSavedRef.current = 0
     playbackPositionRef.current = 0
-    setAudioTracks([])
+    // Dubs belong to the series/movie, not to a single episode, so keep the
+    // list across episode changes. Only the selected track is reset (back to
+    // original audio) and any in-flight dub request is invalidated.
+    audioSwitchIdRef.current += 1
     setSelectedAudioTrack(null)
     setAudioStreams([])
     setAudioError('')
@@ -486,10 +584,10 @@ export default function PlayerPage() {
       const original = tracks.find((t) => String(t.subject_id) === String(subjectId) || /original/i.test(String(t.lang_name || '')))
       return original || tracks[0]
     })
-    setAudioStreams([])
-    setAudioError('')
-    setAudioLoading(false)
-  }, [detail.data?.dubs, subjectId])
+    // Note: `audioStreams` is intentionally left alone here. It is owned by
+    // `handleAudioTrackChange` and the per-episode reset effect; clearing it on
+    // every detail refresh would drop a dub that is already playing.
+  }, [detail.data?.dubs, subjectId, season, episode])
 
   const previousEpisode = isSeries ? adjacentEpisode(seasons, season, episode, -1) : null
   const nextEpisode = isSeries ? adjacentEpisode(seasons, season, episode, 1) : null
@@ -653,6 +751,7 @@ export default function PlayerPage() {
                 onNextSource={currentSources.length > 1 ? goToNextSource : undefined}
                 onRetry={streamsResource.retry}
                 onServerError={currentSources.length > 1 ? goToNextSource : undefined}
+                onSlowNetwork={handleSlowNetwork}
                 episodeNavigation={
                   isSeries && (previousEpisode || nextEpisode)
                     ? {
@@ -679,6 +778,19 @@ export default function PlayerPage() {
                 className="inline-flex min-h-[36px] items-center rounded-full bg-white/10 px-4 text-xs font-semibold text-white transition hover:bg-white/15"
               >
                 Kembali ke Audio Asli
+              </button>
+            </div>
+          )}
+
+          {qualityNotice && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-400/25 bg-sky-500/10 px-4 py-3 text-sm text-sky-100">
+              <p className="mt-0.5 text-xs text-sky-100/85">{qualityNotice}</p>
+              <button
+                type="button"
+                onClick={() => setQualityNotice('')}
+                className="inline-flex min-h-[32px] items-center rounded-full bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/15"
+              >
+                Tutup
               </button>
             </div>
           )}

@@ -114,7 +114,24 @@ export function HlsVideo({ src, poster, className = '', onError, controls = true
       if (video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = src
       } else if (Hls.isSupported()) {
-        hls = new Hls({ enableWorker: true })
+        hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          backBufferLength: 30,
+          maxBufferLength: 20,
+          maxMaxBufferLength: 40,
+          // Conservative ABR keeps live playback stable on weak networks
+          // instead of oscillating between renditions.
+          abrBandWidthFactor: 0.8,
+          abrBandWidthUpFactor: 0.7,
+          fragLoadingMaxRetry: 4,
+          manifestLoadingMaxRetry: 4,
+          levelLoadingMaxRetry: 4,
+          fragLoadingRetryDelay: 800,
+          fragLoadingMaxRetryTimeout: 12000,
+          manifestLoadingMaxRetryTimeout: 12000,
+          levelLoadingMaxRetryTimeout: 12000,
+        })
         hls.loadSource(src)
         hls.attachMedia(video)
         hls.on(Hls.Events.ERROR, (_event, data) => {
