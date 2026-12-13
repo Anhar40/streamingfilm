@@ -221,6 +221,9 @@ export function VideoPlayer({
   onRetry,
   onServerError,
   onSlowNetwork,
+  hideSettingsTabs = [],
+  autoPlay = false,
+  reloadToken = 0,
   episodeNavigation,
 }) {
   const videoRef = useRef(null)
@@ -246,6 +249,13 @@ export function VideoPlayer({
   const onSlowNetworkRef = useRef(onSlowNetwork)
   const stallTimerRef = useRef(0)
   const stallRecoveredRef = useRef(0)
+  // When true, playback starts as soon as media metadata is ready (used by
+  // live pages where picking a server should immediately start playing).
+  const autoPlayRef = useRef(autoPlay)
+  const reloadTokenRef = useRef(reloadToken)
+  // iOS-style native video fullscreen is dropped by every media reload. We
+  // remember it so a reload can try to restore the fullscreen session.
+  const restoreNativeFullscreenRef = useRef(false)
 
   const controlsTimerRef = useRef(0)
   const cueTimerRef = useRef(0)
@@ -268,6 +278,7 @@ export function VideoPlayer({
   retryRef.current = onRetry
   onServerErrorRef.current = onServerError
   onSlowNetworkRef.current = onSlowNetwork
+  autoPlayRef.current = autoPlay
   // Tracks the last `src` we already refreshed tokens for. A proxied URL that
   // returns 404 usually means the per-instance proxy token is gone, so one
   // playback refresh per source is worth trying before declaring it dead.
@@ -831,9 +842,13 @@ export function VideoPlayer({
 
   const positionOnMetadata = (video) => {
     const durationValue = Number(video.duration)
+    // Live HLS reports an infinite duration. Restoring a saved position there
+    // would jump behind the broadcast (or stall), so live sources always
+    // rejoin the live edge and start playing straight away.
+    const isLiveSource = !Number.isFinite(durationValue) || durationValue <= 0
     if (!startedRef.current) {
       startedRef.current = true
-      if (startTime > 0) {
+      if (!isLiveSource && startTime > 0) {
         const limit = Number.isFinite(durationValue) && durationValue > 0 ? durationValue - 5 : null
         if (limit === null || startTime < limit) {
           const applied = applySeek(video, startTime)
@@ -844,7 +859,7 @@ export function VideoPlayer({
           }
         }
       }
-    } else if (lastTimeRef.current > 0) {
+    } else if (!isLiveSource && lastTimeRef.current > 0) {
       const applied = applySeek(video, lastTimeRef.current)
       if (applied !== null) {
         lastTimeRef.current = applied
@@ -852,15 +867,43 @@ export function VideoPlayer({
         setCurrentTime(applied)
       }
     }
-    if (resumeAfterSwapRef.current) {
-      resumeAfterSwapRef.current = false
+    if (restoreNativeFullscreenRef.current) {
+      restoreNativeFullscreenRef.current = false
+      if (typeof video.webkitEnterFullscreen === 'function' && !video.webkitDisplayingFullscreen) {
+        try {
+          video.webkitEnterFullscreen()
+          setIsFullscreen(true)
+        } catch {
+          // Browsers need a user gesture for this; the player still works.
+        }
+      }
+    }
+    const wantPlay = resumeAfterSwapRef.current || autoPlayRef.current
+    const allowMutedFallback = autoPlayRef.current
+    resumeAfterSwapRef.current = false
+    if (wantPlay) {
       let promise
       try {
         promise = video.play()
       } catch {
         promise = null
       }
-      if (promise?.catch) promise.catch(() => {})
+      if (promise?.catch) {
+        promise.catch(() => {
+          // Mobile browsers block unmuted autoplay. Start muted instead of
+          // showing a dead frame, then tell the viewer how to get sound back.
+          if (!allowMutedFallback || video.muted) return
+          video.muted = true
+          setMuted(true)
+          try {
+            const retry = video.play()
+            if (retry?.catch) retry.catch(() => {})
+          } catch {
+            // Ignore: the big play button still lets the viewer start it.
+          }
+          setNotice('Pemutaran dimulai tanpa suara. Tekan ikon volume untuk menyalakan suara.')
+        })
+      }
     }
   }
 
@@ -1028,6 +1071,8 @@ export function VideoPlayer({
   }
   const uiStateRef = useRef({})
   uiStateRef.current = { settingsOpen, isFullscreen }
+  const statusRef = useRef(status)
+  statusRef.current = status
 
   /* ------------------------------------------------------------------ */
   /* Media source lifecycle (one HLS instance per source, never per render) */
@@ -1107,10 +1152,19 @@ export function VideoPlayer({
             if (hlsRef.current === hls) hlsRef.current = null
             return
           }
-          const canRecover = hlsRecoveryRef.current < 2
+          const canRecover = hlsRecoveryRef.current < 4
           if (canRecover && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             hlsRecoveryRef.current += 1
-            hls.startLoad()
+            // Back off a little so a flapping connection is not hammered.
+            const delay = 600 * hlsRecoveryRef.current
+            setTimeout(() => {
+              if (hlsRef.current !== hls) return
+              try {
+                hls.startLoad()
+              } catch {
+                // Instance was torn down while waiting.
+              }
+            }, delay)
             return
           }
           if (canRecover && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
@@ -1144,9 +1198,15 @@ export function VideoPlayer({
 
     return () => {
       teardownRef.current = true
+      // Removing the source exits iOS native fullscreen; remember it so the
+      // next metadata event can restore the session.
+      if (video.webkitDisplayingFullscreen) restoreNativeFullscreenRef.current = true
       const time = Number(video.currentTime)
       if (Number.isFinite(time)) lastTimeRef.current = time
-      resumeAfterSwapRef.current = !video.paused
+      // Resume after a source/quality switch when the user was watching (or
+      // when the previous source failed, so picking a new server starts it).
+      resumeAfterSwapRef.current =
+        !video.paused || statusRef.current === 'buffering' || statusRef.current === 'error'
       if (hls) hls.destroy()
       if (hlsRef.current === hls) hlsRef.current = null
       video.removeAttribute('src')
@@ -1164,6 +1224,36 @@ export function VideoPlayer({
     lastSecondRef.current = -1
     endedFiredRef.current = false
   }, [startKey])
+
+  // Parent-driven reload ("Muat Ulang"). This reloads the media in place so an
+  // active fullscreen session is preserved (a remount would exit it).
+  useEffect(() => {
+    if (reloadTokenRef.current === reloadToken) return
+    reloadTokenRef.current = reloadToken
+    if (!src) return
+    tokenRetrySrcRef.current = ''
+    setErrorMessage('')
+    setStatus('loading')
+    setShowSpinner(true)
+
+    const video = videoRef.current
+    // Tearing the media element down drops native (iOS) fullscreen, so ask
+    // HLS.js to reload the playlist in place whenever it is driving playback.
+    const hls = hlsRef.current
+    if (hls && video) {
+      try {
+        hls.stopLoad()
+        hls.startLoad(-1)
+        const promise = video.play()
+        if (promise?.catch) promise.catch(() => {})
+        return
+      } catch {
+        // Fall through to the hard reload below.
+      }
+    }
+    restoreNativeFullscreenRef.current = Boolean(video?.webkitDisplayingFullscreen)
+    setReloadKey((value) => value + 1)
+  }, [reloadToken, src])
 
   // Flaky mobile networks often come back after a drop; resume playback or
   // retry the failed source as soon as the browser reports a connection again.
@@ -1993,7 +2083,7 @@ export function VideoPlayer({
                         </div>
 
                         <div className="flex gap-1 overflow-x-auto border-b border-white/10 p-1.5">
-                          {SETTINGS_TABS.map(({ id, label, Icon }) => (
+                          {SETTINGS_TABS.filter((tab) => !hideSettingsTabs.includes(tab.id)).map(({ id, label, Icon }) => (
                             <button
                               key={id}
                               type="button"
