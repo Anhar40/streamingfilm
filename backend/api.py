@@ -97,6 +97,11 @@ def _env_int(name: str, default: int, minimum: int = 0, maximum: int | None = No
     return value
 
 
+def _env_str(name: str, default: str = "") -> str:
+    raw = os.getenv(name, "").strip()
+    return raw or default
+
+
 def _safe_int(value: Any, default: int = 0) -> int:
     """Parse an upstream field that may be a string, float or missing.
 
@@ -174,6 +179,14 @@ RAPIDAPI_KEY_COOLDOWN_MAX = _env_int("RAPIDAPI_KEY_COOLDOWN_MAX", 3600, 30, 8640
 RAPIDAPI_HOST = os.getenv("RAPIDAPI_HOST", "football-live-streaming-api.p.rapidapi.com").strip()
 MODERN_USER_AGENT = "com.community.mbox.in/50020130 (Linux; U; Android 14; en_IN; Pixel 8; Build/UD1A.230803.041; Cronet/145.0.7582.0)"
 WEB_USER_AGENT = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36"
+# Overrides so the UA/proxy can be tuned from the hosting dashboard without a
+# redeploy of code. The upstream serves a region-filtered search index based on
+# the egress IP, so UA alone usually changes nothing; keep the app UA by default.
+UPSTREAM_UA = _env_str("MOVIEBOX_UPSTREAM_UA", MODERN_USER_AGENT)
+WEB_UPSTREAM_UA = _env_str("MOVIEBOX_WEB_UA", WEB_USER_AGENT)
+# Optional HTTP proxy for every MovieBox call (token bootstrap included), e.g.
+# ``http://user:pass@host:port``. Useful when the host's egress IP is filtered.
+UPSTREAM_PROXY = _env_str("MOVIEBOX_UPSTREAM_PROXY", "")
 API_BASE = "https://h5-api.aoneroom.com/wefeed-h5api-bff"
 NATIVE_API_BASE = "https://api3.aoneroom.com"
 BOOTSTRAP_HOST = "https://apig.inmoviebox.com"
@@ -311,7 +324,13 @@ def _bind_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    logger.info(json.dumps({"event": "startup", "version": "2.7.0"}))
+    logger.info(json.dumps({
+        "event": "startup",
+        "version": "2.7.0",
+        "region": os.getenv("VERCEL_REGION", ""),
+        "upstream_proxy": bool(UPSTREAM_PROXY),
+        "upstream_ua_custom": UPSTREAM_UA != MODERN_USER_AGENT,
+    }))
     yield
     try:
         await stream_proxy.close()
@@ -816,7 +835,7 @@ def build_auth_headers(method: str, url: str, body: str | None = None, token: st
     ts = int(time.time() * 1000)
     dev_id = device_id or generate_device_id()
     headers = {
-        "user-agent": MODERN_USER_AGENT,
+        "user-agent": UPSTREAM_UA,
         "accept": accept,
         "content-type": content_type,
         "connection": "keep-alive",
@@ -855,6 +874,35 @@ def extract_policy_resource(sign_cookie: str | None) -> str | None:
                 pass
     return None
 
+def _build_http_session() -> Any:
+    """Create the blocking upstream session, honouring the optional proxy.
+
+    MovieBox answers with a region/content-filtered index for some egress IPs
+    (for example cloud regions), so a proxy can be configured without touching
+    code. The proxy applies to token bootstrap as well, which keeps the whole
+    request chain on one IP and one region.
+    """
+    proxy = UPSTREAM_PROXY or None
+    if cr:
+        kwargs: Dict[str, Any] = {"impersonate": "chrome120"}
+        if proxy:
+            kwargs["proxies"] = {"http": proxy, "https": proxy}
+        try:
+            return cr.Session(**kwargs)
+        except TypeError:
+            logger.warning(json.dumps({"event": "upstream_proxy_unsupported", "client": "curl_cffi"}))
+            return cr.Session(impersonate="chrome120")
+    client_kwargs: Dict[str, Any] = {"timeout": 25, "follow_redirects": True}
+    if proxy:
+        client_kwargs["proxy"] = proxy
+    try:
+        return httpx.Client(**client_kwargs)
+    except TypeError:
+        client_kwargs.pop("proxy", None)
+        client_kwargs["proxies"] = proxy
+        return httpx.Client(**client_kwargs)
+
+
 class MovieBoxEngine:
     _instance = None
 
@@ -884,10 +932,7 @@ class MovieBoxEngine:
         """
         session = getattr(self._local, "session", None)
         if session is None:
-            if cr:
-                session = cr.Session(impersonate="chrome120")
-            else:
-                session = httpx.Client(timeout=25, follow_redirects=True)
+            session = _build_http_session()
             self._local.session = session
             with self._sessions_lock:
                 self._sessions.append(session)
@@ -1217,7 +1262,7 @@ class MovieBoxEngine:
                 "codec": st.get("codecName"),
                 "duration_sec": st.get("duration"),
                 "headers": {
-                    "User-Agent": MODERN_USER_AGENT,
+                    "User-Agent": UPSTREAM_UA,
                     "Referer": "https://api3.aoneroom.com/",
                 },
             })
@@ -1239,7 +1284,7 @@ class MovieBoxEngine:
         )
         referer = f"{domain}/movies/{quote(detail_path, safe='')}?id={subject_id}&type=/movie/detail&detailSe=&detailEp=&lang=en"
         headers = {
-            "User-Agent": WEB_USER_AGENT,
+            "User-Agent": WEB_UPSTREAM_UA,
             "Referer": referer,
             "Accept": "application/json",
             "x-client-info": '{"timezone":"Asia/Calcutta"}',
@@ -3414,7 +3459,7 @@ def _channel_for_catalog(name: str) -> int:
 
 def _search_suggest_sync(query: str) -> List[Dict[str, Any]]:
     url = f"{API_BASE}/subject/search-suggest"
-    headers = {"User-Agent": WEB_USER_AGENT, "Referer": "https://moviebox.ph/"}
+    headers = {"User-Agent": WEB_UPSTREAM_UA, "Referer": "https://moviebox.ph/"}
     try:
         resp = engine.session.post(url, headers=headers, json={"keyword": query, "perPage": 10}, timeout=15)
         if resp.status_code != 200:
@@ -3446,7 +3491,7 @@ def _fetch_catalog_filter_options(channel_id: int) -> List[Dict[str, str]]:
     resp = engine.session.get(
         url,
         params={"channelId": channel_id},
-        headers={"User-Agent": WEB_USER_AGENT, "Referer": "https://moviebox.ph/"},
+        headers={"User-Agent": WEB_UPSTREAM_UA, "Referer": "https://moviebox.ph/"},
         timeout=20,
     )
     if resp.status_code != 200:
@@ -3536,7 +3581,7 @@ def _catalog_sync(
         payload["genre"] = genre
     resp = engine.session.post(
         url,
-        headers={"User-Agent": WEB_USER_AGENT, "Referer": "https://moviebox.ph/"},
+        headers={"User-Agent": WEB_UPSTREAM_UA, "Referer": "https://moviebox.ph/"},
         json=payload,
         timeout=20,
     )
@@ -3582,7 +3627,7 @@ def _home_sync() -> Dict[str, Any]:
     url = f"{API_BASE}/home?host=moviebox.ph"
     resp = engine.session.get(
         url,
-        headers={"User-Agent": WEB_USER_AGENT, "Referer": "https://moviebox.ph/"},
+        headers={"User-Agent": WEB_UPSTREAM_UA, "Referer": "https://moviebox.ph/"},
         timeout=20,
     )
     if resp.status_code != 200:
@@ -3634,6 +3679,11 @@ async def health() -> Dict[str, Any]:
         "proxy": stream_proxy.stats(),
         "football_keys": football_engine.key_status(),
         "legacy_stream": ENABLE_LEGACY_STREAM,
+        "region": os.getenv("VERCEL_REGION", ""),
+        "upstream": {
+            "proxy": bool(UPSTREAM_PROXY),
+            "ua_custom": UPSTREAM_UA != MODERN_USER_AGENT,
+        },
     }
 
 

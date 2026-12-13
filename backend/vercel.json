@@ -6,5 +6,5 @@
       "excludeFiles": "{web/node_modules/**,web/dist/**,web/src/**,**/__pycache__/**,.git/**,cap_url.txt,**/*.md}"
     }
   },
-  "regions": ["sin1"]
+  "regions": ["hnd1"]
 }

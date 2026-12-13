@@ -14,6 +14,7 @@
 - Football: `RAPIDAPI_HOST` (default `football-live-streaming-api.p.rapidapi.com`), `RAPIDAPI_KEY_COOLDOWN_MAX` (default 3600).
 - Proxy/security: `PROXY_TOKEN_SECRET` (32+ chars) makes proxy tokens stateless across restarts; without it tokens are in-memory (expire after `STREAM_PROXY_TTL`, default 6h). `ENABLE_LEGACY_STREAM=false` by default (keeps `/api/stream/{id}` off).
 - Timeouts/concurrency: `MOVIEBOX_RESOLVE_TIMEOUT` (default 12s), `MOVIEBOX_MAX_CONCURRENCY` (default 8). `TRUST_PROXY_HEADERS` only if behind trusted proxy.
+- Upstream tuning: `MOVIEBOX_UPSTREAM_UA` / `MOVIEBOX_WEB_UA` override User-Agent (default app/report UA), `MOVIEBOX_UPSTREAM_PROXY` routes every MovieBox call (bootstrap included) through an HTTP proxy. `/health` reports `region`, `upstream.proxy`, `upstream.ua_custom`.
 
 ## Architecture (what matters)
 - Single app in `backend/api.py`: all routes/engines. Dashboard at `/` (embedded HTML). Optional web UI at `/web` if served.
